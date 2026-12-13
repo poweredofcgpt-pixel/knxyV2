@@ -1,0 +1,2833 @@
+if not game:IsLoaded() then game.Loaded:Wait() end
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
+
+pcall(function()
+	if getgenv().Knxy_Unload then getgenv().Knxy_Unload() end
+end)
+pcall(function()
+	local root = (gethui and gethui()) or game:GetService("CoreGui")
+	for _, gui in ipairs(root:GetChildren()) do
+		if gui.Name == "WindUI" or gui.Name:find("Knxy") or gui.Name:find("mvsd") then
+			gui:Destroy()
+		end
+	end
+end)
+getgenv().mvsd_loaded = nil
+
+local function loadWindUI()
+	local urls = {
+		"https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+		"https://raw.githubusercontent.com/Footagesus/WindUI/main/source/main.lua",
+	}
+	for _, url in ipairs(urls) do
+		local ok, ui = pcall(function()
+			local src = game:HttpGet(url)
+			if not src or #src < 100 then error("empty response") end
+			local fn, perr = loadstring(src)
+			if not fn then error(tostring(perr)) end
+			return fn()
+		end)
+		if ok and ui and ui.CreateWindow then return ui end
+		warn("[Knxy] load failed: " .. url .. " -> " .. tostring(ui))
+	end
+	return nil
+end
+
+local WindUI = loadWindUI()
+if not WindUI then
+	warn("[Knxy] WindUI could not load. Re-execute to retry.")
+	return
+end
+
+local Window
+local okWin, winErr = pcall(function()
+	Window = WindUI:CreateWindow({
+		Title = "Knxy v2",
+		Icon = "skull",
+		Author = "script",
+		Folder = "mvsd_ui",
+		Size = UDim2.fromOffset(620, 460),
+		Transparent = true,
+		Theme = "Dark",
+		Resizable = true,
+		SideBarWidth = 180,
+		HideSearchBar = true,
+		User = { Enabled = false },
+	})
+end)
+if not okWin or not Window then
+	warn("[Knxy] CreateWindow error: " .. tostring(winErr))
+	return
+end
+
+getgenv().mvsd_loaded = true
+
+local HttpService = game:GetService("HttpService")
+local RS = game:GetService("ReplicatedStorage")
+local CS = game:GetService("CollectionService")
+local TweenService = game:GetService("TweenService")
+local Debris = game:GetService("Debris")
+local Lighting = game:GetService("Lighting")
+local UIS = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local plr = player
+
+local ALIVE = true
+local CONNS = {}
+local function track(conn)
+	if conn then table.insert(CONNS, conn) end
+	return conn
+end
+
+local autoKill = true
+local autoEquipEnabled = true
+local autoShot = false
+local wallCheck = true
+local shotTeamCheck = true
+local waitRoundStart = true
+local killAura = false
+local AURA_RANGE = 60
+local BALAS_POR_ENEMIGO = 1
+
+local KILL_DELAYS = { [1] = 0.05, [2] = 0.05, [3] = 0.09, [4] = 0.21 }
+local DEFAULT_KILL_DELAY = 0.05
+
+local function matchSize(raw)
+	if raw == nil or raw == false then return nil end
+	local s = tostring(raw)
+	local a, b = s:match("(%d+)%s*[vVxX]%s*(%d+)")
+	if a and b then
+		return math.clamp(math.max(tonumber(a) or 1, tonumber(b) or 1), 1, 4)
+	end
+	local n = tonumber(s:match("(%d+)"))
+	if n then return math.clamp(n, 1, 4) end
+	return nil
+end
+
+local function enemiesInMatch()
+	local m = plr:GetAttribute("Match")
+	if m == nil or m == false or m == "" then return nil end
+	local n = 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= plr and p:GetAttribute("Match") == m then n += 1 end
+	end
+	return n > 0 and n or nil
+end
+
+local function killDelay()
+	local size = matchSize(plr:GetAttribute("Match")) or enemiesInMatch()
+	if not size then return DEFAULT_KILL_DELAY end
+	return KILL_DELAYS[math.clamp(size, 1, 4)] or DEFAULT_KILL_DELAY
+end
+
+local autoShotDelay = 0.1
+
+local killKeyEnabled = false
+local killKeyName = "T"
+local killKey = Enum.KeyCode.T
+local verBalas = true
+local verSonido = true
+local teamCheck = true
+local colorBala = Color3.fromRGB(255, 255, 255)
+local grosorBala = 0.6
+local durBala = 0.3
+
+local hitboxOn = false
+local hitboxSize = 13
+local hitboxColor = Color3.fromRGB(255, 0, 0)
+local hitboxTrans = 0.8
+
+local speedOn = false
+local walkSpeed = 16
+local speedOriginal = nil
+local infJump = false
+local noclip = false
+local noclipSaved = {}
+
+local fbOriginal = {
+	Brightness = Lighting.Brightness,
+	ClockTime = Lighting.ClockTime,
+	FogEnd = Lighting.FogEnd,
+	GlobalShadows = Lighting.GlobalShadows,
+	Ambient = Lighting.Ambient,
+}
+
+local fullbright = true
+local function applyFullbright(on)
+	if on then
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 12
+		Lighting.FogEnd = 100000
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.fromRGB(178, 178, 178)
+	else
+		Lighting.Brightness = fbOriginal.Brightness
+		Lighting.ClockTime = fbOriginal.ClockTime
+		Lighting.FogEnd = fbOriginal.FogEnd
+		Lighting.GlobalShadows = fbOriginal.GlobalShadows
+		Lighting.Ambient = fbOriginal.Ambient
+	end
+end
+applyFullbright(true)
+
+local function applyNoclip()
+	local c = plr.Character
+	if not c then return end
+	for _, p in ipairs(c:GetDescendants()) do
+		if p:IsA("BasePart") then
+			if noclipSaved[p] == nil then noclipSaved[p] = p.CanCollide end
+			p.CanCollide = false
+		end
+	end
+end
+
+local function restoreNoclip()
+	local c = plr.Character
+	if c then
+		for _, p in ipairs(c:GetDescendants()) do
+			if p:IsA("BasePart") then
+				local v = noclipSaved[p]
+				p.CanCollide = (v == nil) and true or v
+			end
+		end
+	end
+	noclipSaved = {}
+end
+
+local espMaster = true
+local espSkeleton = true
+local espTracers = false
+local espHP = false
+local espNames = false
+local espColor = Color3.fromRGB(255, 0, 0)
+local espTeamCheck = true
+local espMatchCheck = true
+local inMatch = false
+
+local Trading = RS:FindFirstChild("Trading") or RS:WaitForChild("Trading", 10)
+local SendRemote = Trading and Trading:WaitForChild("SendRequest", 10)
+local AcceptRemote = Trading and Trading:WaitForChild("AcceptRequest", 10)
+local DeclineRemote = Trading and Trading:WaitForChild("DeclineTrade", 10)
+if not Trading then
+	warn("[Knxy] ReplicatedStorage.Trading not found — trade features disabled.")
+end
+
+local REARM_TIME = 5
+local autoTradeAll = false
+local autoAcceptReq = false
+local tradeRunning = false
+local tradedPlayers = {}
+local TRADE_TIMEOUT = 90
+
+local totalBalas = 0
+local ultimoKill = 0
+local kills = 0
+local shotGen = 0
+
+local bulletPartTemplate = Instance.new("Part")
+bulletPartTemplate.Size = Vector3.new(0.1, 0.1, 0.1)
+bulletPartTemplate.Transparency = 1
+bulletPartTemplate.CanCollide = false
+bulletPartTemplate.CanQuery = false
+bulletPartTemplate.CanTouch = false
+bulletPartTemplate.Anchored = true
+
+local function drawBullet(origin, target)
+	local sp = bulletPartTemplate:Clone()
+	sp.CFrame = CFrame.lookAt(origin, target) * CFrame.new(0, 0, -1)
+	sp.Parent = Workspace
+	local ep = bulletPartTemplate:Clone()
+	ep.CFrame = CFrame.new(target)
+	ep.Parent = Workspace
+
+	local beam = Instance.new("Beam")
+	beam.Color = ColorSequence.new(colorBala)
+	beam.LightEmission = 1
+	beam.LightInfluence = 0
+	beam.Brightness = 5
+	beam.Width0 = 0
+	beam.Width1 = 0
+
+	local a0 = Instance.new("Attachment", sp)
+	local a1 = Instance.new("Attachment", ep)
+	beam.Attachment0 = a0
+	beam.Attachment1 = a1
+	beam.Parent = sp
+
+	local fi = TweenService:Create(beam, TweenInfo.new(0.05, Enum.EasingStyle.Cubic, Enum.EasingDirection.In), { Width0 = grosorBala / 2, Width1 = grosorBala })
+	local fo = TweenService:Create(beam, TweenInfo.new(0.1, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out), { Width0 = 0, Width1 = 0 })
+	fi:Play()
+	fi.Completed:Connect(function() fo:Play() end)
+
+	Debris:AddItem(sp, durBala)
+	Debris:AddItem(ep, durBala)
+end
+
+local COOLDOWN_KEYWORDS = { "cooldown", "firerate", "fire_rate", "firedelay", "fire_delay", "delay", "rate", "cd" }
+local function isCooldownName(name)
+	local n = name:lower()
+	for _, k in ipairs(COOLDOWN_KEYWORDS) do
+		if n == k or n:find(k) then return true end
+	end
+	return false
+end
+
+local DASH_KEYWORDS = { "dash", "roll", "dodge", "abilitycooldown", "ability_cooldown", "sprintcooldown", "shroudcooldown" }
+local function isAbilityCooldownName(name)
+	local n = name:lower()
+	for _, k in ipairs(DASH_KEYWORDS) do
+		if n == k or n:find(k) then return true end
+	end
+	return false
+end
+
+local function zeroCooldowns(obj, value, abilityOnly)
+	local matchFn = abilityOnly and isAbilityCooldownName or isCooldownName
+
+	pcall(function()
+		for k, _ in pairs(obj:GetAttributes()) do
+			if matchFn(k) then obj:SetAttribute(k, value) end
+		end
+	end)
+
+	for _, d in ipairs(obj:GetDescendants()) do
+		if d:IsA("NumberValue") or d:IsA("IntValue") or d:IsA("StringValue") or d:IsA("BoolValue") then
+			if matchFn(d.Name) then
+				pcall(function()
+					if d:IsA("BoolValue") then
+						d.Value = false
+					elseif d:IsA("StringValue") then
+						d.Value = tostring(value)
+					else
+						d.Value = value
+					end
+				end)
+			end
+		end
+		pcall(function()
+			for k, _ in pairs(d:GetAttributes()) do
+				if matchFn(k) then d:SetAttribute(k, value) end
+			end
+		end)
+	end
+end
+
+local dashOriginals = {}
+local modulesStripped = false
+local STRIP_DONE = {}
+
+local function stripModuleCooldownsChunked()
+	if modulesStripped then return end
+
+	task.spawn(function()
+		local found = {}
+		local count = 0
+		for _, d in ipairs(RS:GetDescendants()) do
+			if d:IsA("ModuleScript") and (d.Name:lower():find("config") or d.Name:lower():find("setting")) then
+				table.insert(found, d)
+			end
+			count += 1
+			if count >= 500 then
+				count = 0
+				task.wait()
+			end
+		end
+
+		for _, mod in ipairs(found) do
+			if not ALIVE then return end
+			pcall(function()
+				local ok, cfg = pcall(require, mod)
+				if ok and type(cfg) == "table" then
+					for k, v in pairs(cfg) do
+						if isAbilityCooldownName(k) and type(v) == "number" and v > 0 then
+							dashOriginals[mod] = dashOriginals[mod] or {}
+							if dashOriginals[mod][k] == nil then
+								dashOriginals[mod][k] = v
+							end
+							cfg[k] = 0
+						end
+					end
+				end
+			end)
+			task.wait()
+		end
+
+		modulesStripped = true
+	end)
+end
+
+local function stripCharacterCooldowns()
+	local char = plr.Character
+	if char and not STRIP_DONE[char] then
+		zeroCooldowns(char, 0, true)
+		STRIP_DONE[char] = true
+	end
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	if bp and not STRIP_DONE[bp] then
+		zeroCooldowns(bp, 0, true)
+		STRIP_DONE[bp] = true
+	end
+end
+
+local function stripAbilityCooldowns()
+	stripModuleCooldownsChunked()
+	stripCharacterCooldowns()
+end
+
+local function restoreAbilityCooldowns()
+	pcall(function()
+		for mod, vals in pairs(dashOriginals) do
+			local ok, cfg = pcall(require, mod)
+			if ok and type(cfg) == "table" then
+				for k, v in pairs(vals) do
+					pcall(function() cfg[k] = v end)
+				end
+			end
+		end
+	end)
+	dashOriginals = {}
+	STRIP_DONE = {}
+	modulesStripped = false
+end
+
+track(plr.CharacterAdded:Connect(function()
+	STRIP_DONE = {}
+	noclipSaved = {}
+end))
+
+local function getRemote()
+	local r = RS:FindFirstChild("Remotes")
+	if not r then return nil end
+	return r:FindFirstChild("ShootGun")
+end
+
+local GUN_NAME_HINTS = { "gun", "pistol", "smg", "rifle", "shotgun", "sniper", "revolver", "uzi", "deagle", "dmr", "lmg" }
+
+local function isGunTool(t)
+	if not t or not t:IsA("Tool") then return false end
+	if t:FindFirstChild("Fire") or t:FindFirstChild("Reload") or t:FindFirstChild("Ammo") then return true end
+	local n = t.Name:lower()
+	for _, k in ipairs(GUN_NAME_HINTS) do
+		if n:find(k) then return true end
+	end
+	return false
+end
+
+local function getHeldGun()
+	local char = plr.Character
+	if not char then return nil end
+	for _, t in ipairs(char:GetChildren()) do
+		if isGunTool(t) then return t end
+	end
+	return nil
+end
+
+local function findGunInBackpack()
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	if not bp then return nil end
+	for _, t in ipairs(bp:GetChildren()) do
+		if isGunTool(t) then return t end
+	end
+	return nil
+end
+
+local function autoEquipGun(timeout)
+	timeout = timeout or 2
+
+	local held = getHeldGun()
+	if held then return held end
+
+	local char = plr.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and hum and hum.Health > 0) then return nil end
+
+	local t0 = os.clock()
+	local tool
+	repeat
+		tool = findGunInBackpack()
+		if not tool then
+			held = getHeldGun()
+			if held then return held end
+			task.wait(0.1)
+		end
+	until tool or os.clock() - t0 >= timeout
+
+	if not tool then return nil end
+
+	for _ = 1, 3 do
+		pcall(function() hum:EquipTool(tool) end)
+
+		local w = os.clock()
+		repeat
+			held = getHeldGun()
+			if held then return held end
+			if tool.Parent == char then return tool end
+			task.wait(0.05)
+		until os.clock() - w >= 0.5
+
+		held = getHeldGun()
+		if held then return held end
+		tool = findGunInBackpack() or tool
+		if not tool or not tool.Parent then return nil end
+	end
+
+	return getHeldGun()
+end
+
+local function isTeammate(p)
+	local a = p and p.Team
+	local b = plr.Team
+	return a ~= nil and b ~= nil and a == b
+end
+
+local function roundIsLive(root)
+	if not waitRoundStart then return true end
+	return root ~= nil and not root.Anchored
+end
+
+local function valido(p)
+	if not p or p == plr then return false end
+	local c = p.Character
+	if not c or c.Parent ~= Workspace then return false end
+	if teamCheck and isTeammate(p) then return false end
+
+	local h = c:FindFirstChildOfClass("Humanoid")
+	local r = c:FindFirstChild("HumanoidRootPart")
+	local mr = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+	if not (h and r and mr) then return false end
+	if h.Health <= 0 then return false end
+	if waitRoundStart and r.Anchored then return false end
+	if CS:HasTag(c, "Invulnerable") or CS:HasTag(c, "SpeedTrail") then return false end
+	return true
+end
+
+local function getEnemigos(maxDist)
+	local t = {}
+	local m = plr:GetAttribute("Match")
+	if not m then return t end
+
+	local myR = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+	if not myR then return t end
+
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= plr and p:GetAttribute("Match") == m and valido(p) then
+			if not maxDist or (p.Character.HumanoidRootPart.Position - myR.Position).Magnitude <= maxDist then
+				table.insert(t, p)
+			end
+		end
+	end
+	return t
+end
+
+local function hasLineOfSight(fromPos, toPos)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local exclude = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p.Character then table.insert(exclude, p.Character) end
+	end
+	params.FilterDescendantsInstances = exclude
+
+	local result = Workspace:Raycast(fromPos, toPos - fromPos, params)
+	return result == nil
+end
+
+local function dispararEnemigo(enemigo, rem, gun, origin, delay)
+	local c = enemigo.Character
+	if not c then return end
+	local hp = c:FindFirstChild("HumanoidRootPart")
+	if not hp then return end
+	local step = delay or killDelay()
+
+	for _ = 1, BALAS_POR_ENEMIGO do
+		local h = c:FindFirstChildOfClass("Humanoid")
+		if h and h.Health > 0 then
+			if verBalas then pcall(drawBullet, origin, hp.Position) end
+			if verSonido then
+				local s = gun:FindFirstChild("Fire")
+				if s and s:IsA("Sound") then s:Play() end
+			end
+			rem:FireServer(origin, hp.Position, hp, hp.Position)
+			totalBalas = totalBalas + 1
+			ultimoKill = ultimoKill + 1
+		end
+		if step > 0 then task.wait(step) end
+	end
+end
+
+local function unequipGun()
+	pcall(function()
+		local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+		if hum then hum:UnequipTools() end
+	end)
+end
+
+local function killAll(maxDist)
+	local rem = getRemote()
+	if not rem then return false end
+	if not plr:GetAttribute("Match") then return false end
+
+	local gun = getHeldGun()
+	if not gun and autoEquipEnabled then
+		gun = autoEquipGun()
+	end
+	if not gun then return false end
+
+	local e = getEnemigos(maxDist)
+	if #e == 0 then return false end
+
+	local myR = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+	if not myR then return false end
+	if not roundIsLive(myR) then return false end
+
+	local origin = myR.Position
+
+	table.sort(e, function(a, b)
+		local ra = a.Character and a.Character:FindFirstChild("HumanoidRootPart")
+		local rb = b.Character and b.Character:FindFirstChild("HumanoidRootPart")
+		if not (ra and rb) then return false end
+		return (ra.Position - origin).Magnitude < (rb.Position - origin).Magnitude
+	end)
+
+	ultimoKill = 0
+	local step = killDelay()
+
+	for _, en in ipairs(e) do
+		if not ALIVE then return false end
+		rem = getRemote()
+		if not rem or not plr:GetAttribute("Match") then return false end
+		if not plr.Character or not plr.Character:FindFirstChild("HumanoidRootPart") then return false end
+		if not valido(en) then continue end
+
+		local h = en.Character and en.Character:FindFirstChildOfClass("Humanoid")
+		if h and h.Health > 0 then
+			dispararEnemigo(en, rem, gun, origin, step)
+			if step > 0 then task.wait(step) end
+		end
+	end
+
+	if ultimoKill > 0 then
+		kills = kills + 1
+	end
+	return ultimoKill > 0
+end
+
+local function autoShotStep()
+	local rem = getRemote()
+	if not rem then return nil end
+	if not plr:GetAttribute("Match") then return nil end
+
+	local gun = getHeldGun()
+	if not gun and autoEquipEnabled then
+		gun = autoEquipGun(0.5)
+	end
+	if not gun then return -1 end
+
+	local char = plr.Character
+	local myR = char and char:FindFirstChild("HumanoidRootPart")
+	if not myR then return nil end
+	if not roundIsLive(myR) then return nil end
+
+	local e = getEnemigos()
+	if #e == 0 then return nil end
+
+	local origin = myR.Position
+
+	table.sort(e, function(a, b)
+		local ca, cb = a.Character, b.Character
+		local ra = ca and ca:FindFirstChild("HumanoidRootPart")
+		local rb = cb and cb:FindFirstChild("HumanoidRootPart")
+		if not (ra and rb) then return false end
+		return (ra.Position - origin).Magnitude < (rb.Position - origin).Magnitude
+	end)
+
+	for _, p in ipairs(e) do
+		local c = p.Character
+		local hp = c and c:FindFirstChild("HumanoidRootPart")
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		if hp and h and h.Health > 0 then
+			if not shotTeamCheck or not isTeammate(p) then
+				if not wallCheck or hasLineOfSight(origin, hp.Position) then
+					if verBalas then pcall(drawBullet, origin, hp.Position) end
+					if verSonido then
+						local s = gun:FindFirstChild("Fire")
+						if s and s:IsA("Sound") then s:Play() end
+					end
+					rem:FireServer(origin, hp.Position, hp, hp.Position)
+					totalBalas = totalBalas + 1
+					return autoShotDelay
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function killNearest()
+	local rem = getRemote()
+	if not rem then return end
+	if not plr:GetAttribute("Match") then return end
+
+	local gun = getHeldGun()
+	if not gun and autoEquipEnabled then gun = autoEquipGun() end
+	if not gun then return end
+
+	local e = getEnemigos()
+	if #e == 0 then return end
+
+	local myR = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+	if not myR then return end
+	if not roundIsLive(myR) then return end
+
+	local nearest, bestDist = nil, math.huge
+	for _, p in ipairs(e) do
+		local d = (p.Character.HumanoidRootPart.Position - myR.Position).Magnitude
+		if d < bestDist then
+			bestDist = d
+			nearest = p
+		end
+	end
+
+	if nearest then
+		ultimoKill = 0
+		dispararEnemigo(nearest, rem, gun, myR.Position, killDelay())
+		if ultimoKill > 0 then kills = kills + 1 end
+	end
+end
+
+local function matchLive()
+	local m = plr:GetAttribute("Match")
+	return m ~= nil and m ~= false and m ~= ""
+end
+
+local function prepGun()
+	if autoEquipEnabled then autoEquipGun(2) end
+end
+
+local function releaseGun()
+	if not autoKill and not killAura then unequipGun() end
+end
+
+-- ===================== CONFIG REGISTRY =====================
+local CFG = {}
+local CFG_ORDER = {}
+
+local function reg(key, apply, el, defaultValue)
+	CFG[key] = { apply = apply, el = el, value = defaultValue }
+	table.insert(CFG_ORDER, key)
+end
+
+local function setCfg(key, value)
+	local e = CFG[key]
+	if not e then return end
+	e.value = value
+	pcall(e.apply, value)
+end
+
+task.spawn(function()
+	while ALIVE do
+		local busy = false
+		if matchLive() then
+			if killAura then
+				pcall(killAll, AURA_RANGE)
+				busy = true
+			end
+			if autoKill then
+				pcall(killAll)
+				busy = true
+			end
+		end
+		task.wait(busy and 0 or 0.25)
+	end
+end)
+
+track(plr:GetAttributeChangedSignal("Match"):Connect(function()
+	if matchLive() then
+		task.spawn(prepGun)
+	else
+		ultimoKill = 0
+		releaseGun()
+	end
+end))
+
+local function setHitbox(hrp, size, color)
+	if not hrp then return end
+	hrp.Size = Vector3.new(size, size, size)
+	hrp.CanCollide = true
+	hrp.Transparency = 0.7
+
+	local box = hrp:FindFirstChild("hit_box")
+	if not box then
+		local ad = Instance.new("BoxHandleAdornment")
+		ad.Name = "hit_box"
+		ad.Adornee = hrp
+		ad.AlwaysOnTop = true
+		ad.ZIndex = 10
+		ad.Size = hrp.Size
+		ad.Color3 = color
+		ad.Transparency = hitboxTrans
+		ad.Parent = hrp
+	else
+		box.Size = hrp.Size
+		box.Color3 = color
+		box.Transparency = hitboxTrans
+	end
+end
+
+local function clearHitbox(hrp)
+	if not hrp then return end
+	local b = hrp:FindFirstChild("hit_box")
+	if not b then return end
+	hrp.Size = Vector3.new(2, 2, 1)
+	hrp.CanCollide = false
+	hrp.Transparency = 0
+	b:Destroy()
+end
+
+task.spawn(function()
+	while ALIVE do
+		task.wait(0.25)
+		if hitboxOn then
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= plr and p.Character then
+					local r = p.Character:FindFirstChild("HumanoidRootPart")
+					if r then
+						if isTeammate(p) then
+							clearHitbox(r)
+						else
+							setHitbox(r, hitboxSize, hitboxColor)
+						end
+					end
+				end
+			end
+		end
+	end
+end)
+
+local function getEspParent()
+	if gethui then
+		local ok, h = pcall(gethui)
+		if ok and h then return h end
+	end
+	local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+	if ok and cg then return cg end
+	return plr:WaitForChild("PlayerGui")
+end
+
+local espGui = Instance.new("ScreenGui")
+espGui.Name = "Knxy_ESP"
+espGui.ResetOnSpawn = false
+espGui.IgnoreGuiInset = true
+espGui.DisplayOrder = 9999
+pcall(function() espGui.Parent = getEspParent() end)
+if not espGui.Parent then
+	espGui.Parent = plr:WaitForChild("PlayerGui")
+end
+
+local espObjects = {}
+
+local function clearEspFor(p)
+	local obj = espObjects[p]
+	if obj then
+		if obj.highlight then pcall(function() obj.highlight:Destroy() end) end
+		if obj.billboard then pcall(function() obj.billboard:Destroy() end) end
+		if obj.tracer then pcall(function() obj.tracer:Destroy() end) end
+		espObjects[p] = nil
+	end
+end
+
+local function clearAllEsp()
+	for p in pairs(espObjects) do clearEspFor(p) end
+end
+
+local function makeTracer()
+	local line = Instance.new("Frame")
+	line.BackgroundColor3 = espColor
+	line.BorderSizePixel = 0
+	line.Size = UDim2.new(0, 0, 0, 0)
+	line.AnchorPoint = Vector2.new(0.5, 0.5)
+	line.ZIndex = 5
+	line.Visible = false
+	line.Parent = espGui
+	return line
+end
+
+local function setupEsp(p)
+	local c = p.Character
+	if not c then return end
+	local hrp = c:FindFirstChild("HumanoidRootPart")
+	local head = c:FindFirstChild("Head") or c:FindFirstChild("UpperTorso")
+	if not hrp or not head then return end
+
+	local obj = espObjects[p]
+	if not obj then
+		obj = {}
+		espObjects[p] = obj
+	end
+
+	if espSkeleton then
+		if not obj.highlight or not obj.highlight.Parent then
+			local hl = Instance.new("Highlight")
+			hl.Name = "Knxy_ESP_HL"
+			hl.FillTransparency = 0.7
+			hl.OutlineTransparency = 0
+			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			hl.Parent = c
+			obj.highlight = hl
+		end
+		obj.highlight.FillColor = espColor
+		obj.highlight.OutlineColor = espColor
+	elseif obj.highlight then
+		obj.highlight:Destroy()
+		obj.highlight = nil
+	end
+
+	if espNames or espHP then
+		if not obj.billboard or not obj.billboard.Parent then
+			local bb = Instance.new("BillboardGui")
+			bb.Name = "Knxy_ESP_BB"
+			bb.Size = UDim2.new(0, 120, 0, 40)
+			bb.StudsOffset = Vector3.new(0, 3, 0)
+			bb.AlwaysOnTop = true
+			bb.MaxDistance = 10000
+
+			local nameLabel = Instance.new("TextLabel")
+			nameLabel.Name = "NameLabel"
+			nameLabel.Size = UDim2.new(1, 0, 0, 18)
+			nameLabel.BackgroundTransparency = 1
+			nameLabel.Font = Enum.Font.GothamBold
+			nameLabel.TextSize = 13
+			nameLabel.TextColor3 = espColor
+			nameLabel.TextStrokeTransparency = 0.3
+			nameLabel.Text = p.Name
+			nameLabel.Parent = bb
+
+			local hpBack = Instance.new("Frame")
+			hpBack.Name = "HpBack"
+			hpBack.Position = UDim2.new(0, 0, 0, 20)
+			hpBack.Size = UDim2.new(1, 0, 0, 5)
+			hpBack.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+			hpBack.BorderSizePixel = 0
+			hpBack.Parent = bb
+
+			local hpFill = Instance.new("Frame")
+			hpFill.Name = "HpFill"
+			hpFill.Size = UDim2.new(1, 0, 1, 0)
+			hpFill.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+			hpFill.BorderSizePixel = 0
+			hpFill.Parent = hpBack
+
+			bb.Parent = head
+			obj.billboard = bb
+		end
+
+		local h = c:FindFirstChildOfClass("Humanoid")
+		local bb = obj.billboard
+		local nameLabel = bb:FindFirstChild("NameLabel")
+		if nameLabel then
+			nameLabel.TextColor3 = espColor
+			nameLabel.Text = p.Name
+			nameLabel.Visible = espNames
+		end
+		local hpBack = bb:FindFirstChild("HpBack")
+		if hpBack and h then
+			hpBack.Visible = espHP
+			local fill = hpBack:FindFirstChild("HpFill")
+			if fill then
+				local pct = math.clamp(h.Health / math.max(h.MaxHealth, 1), 0, 1)
+				fill.Size = UDim2.new(pct, 0, 1, 0)
+				fill.BackgroundColor3 = Color3.fromRGB(255 * (1 - pct), 255 * pct, 0)
+			end
+		end
+	elseif obj.billboard then
+		obj.billboard:Destroy()
+		obj.billboard = nil
+	end
+
+	if espTracers then
+		if not obj.tracer or not obj.tracer.Parent then
+			obj.tracer = makeTracer()
+		end
+	elseif obj.tracer then
+		obj.tracer:Destroy()
+		obj.tracer = nil
+	end
+end
+
+task.spawn(function()
+	while ALIVE do
+		task.wait(0.1)
+		local ok, err = pcall(function()
+			local mNow = plr:GetAttribute("Match")
+			local nowInMatch = mNow ~= nil and mNow ~= false and mNow ~= ""
+
+			if nowInMatch and not inMatch then
+				inMatch = true
+			elseif not nowInMatch and inMatch then
+				inMatch = false
+				if espMaster then clearAllEsp() end
+			end
+
+			if not espMaster then
+				if next(espObjects) then clearAllEsp() end
+				return
+			end
+
+			if espMatchCheck and not inMatch then
+				if next(espObjects) then clearAllEsp() end
+				return
+			end
+
+			local cam = Workspace.CurrentCamera
+			if not cam then return end
+			local m = mNow
+			local seen = {}
+
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= plr then
+					local c = p.Character
+					local h = c and c:FindFirstChildOfClass("Humanoid")
+					local hrp = c and c:FindFirstChild("HumanoidRootPart")
+
+					local valid = c and h and hrp and h.Health > 0 and c.Parent == Workspace
+						and (not espMatchCheck or (m and p:GetAttribute("Match") == m))
+						and (not espTeamCheck or not isTeammate(p))
+
+					if valid then
+						seen[p] = true
+						setupEsp(p)
+
+						local obj = espObjects[p]
+						if obj and obj.tracer then
+							local v, on = cam:WorldToViewportPoint(hrp.Position)
+							if on then
+								local from = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
+								local to = Vector2.new(v.X, v.Y)
+								local dist = (to - from).Magnitude
+								local mid = (from + to) / 2
+								obj.tracer.Position = UDim2.fromOffset(mid.X, mid.Y)
+								obj.tracer.Size = UDim2.fromOffset(dist, 1)
+								obj.tracer.Rotation = math.deg(math.atan2(to.Y - from.Y, to.X - from.X))
+								obj.tracer.BackgroundColor3 = espColor
+								obj.tracer.Visible = true
+							else
+								obj.tracer.Visible = false
+							end
+						end
+					else
+						clearEspFor(p)
+					end
+				end
+			end
+
+			for p in pairs(espObjects) do
+				if not seen[p] then clearEspFor(p) end
+			end
+		end)
+		if not ok then warn("ESP error: " .. tostring(err)) end
+	end
+end)
+
+local function unlock()
+	tradeRunning = false
+end
+
+local function lock()
+	if tradeRunning then return end
+	tradeRunning = true
+	task.delay(TRADE_TIMEOUT, unlock)
+end
+
+task.spawn(function()
+	local pg = plr:WaitForChild("PlayerGui", 10)
+	if not pg then return end
+	while ALIVE do
+		local tradeGui = nil
+		for _, d in ipairs(pg:GetDescendants()) do
+			local n = d.Name:lower()
+			if d:IsA("GuiObject") and (n:find("trade") or n:find("offer"))
+				and d.AbsoluteSize.X > 300 and d.AbsoluteSize.Y > 200 then
+				tradeGui = d
+				break
+			end
+		end
+
+		if tradeGui then
+			if not tradeRunning then lock() end
+			local gone = false
+			local connA = tradeGui.Destroying:Connect(function() gone = true end)
+			local connB = tradeGui.AncestryChanged:Connect(function(_, par) if not par then gone = true end end)
+			local connC = tradeGui:GetPropertyChangedSignal("Visible"):Connect(function()
+				if not tradeGui.Visible then gone = true end
+			end)
+			local t0 = os.clock()
+			while ALIVE and not gone and tradeGui.Parent and os.clock() - t0 < TRADE_TIMEOUT do
+				task.wait(0.25)
+			end
+			connA:Disconnect()
+			connB:Disconnect()
+			connC:Disconnect()
+			unlock()
+			task.wait(0.5)
+		else
+			task.wait(0.5)
+		end
+	end
+end)
+
+if DeclineRemote then
+	track(DeclineRemote.OnClientEvent:Connect(unlock))
+end
+
+local function handleIncoming(sender)
+	if not sender or typeof(sender) ~= "Instance" or not sender:IsA("Player") then return end
+	if sender == plr then return end
+
+	if tradeRunning then
+		pcall(function()
+			if DeclineRemote then DeclineRemote:FireServer(sender) end
+		end)
+		return
+	end
+
+	if autoAcceptReq and AcceptRemote then
+		lock()
+		local ok = pcall(function()
+			if AcceptRemote:IsA("RemoteFunction") then
+				AcceptRemote:InvokeServer(sender)
+			else
+				AcceptRemote:FireServer(sender)
+			end
+		end)
+		if not ok then unlock() end
+	end
+end
+
+if SendRemote then
+	track(SendRemote.OnClientEvent:Connect(function(...)
+		local args = { ... }
+		for _, v in ipairs(args) do
+			if typeof(v) == "Instance" and v:IsA("Player") then
+				handleIncoming(v)
+			elseif typeof(v) == "table" then
+				for _, v2 in pairs(v) do
+					if typeof(v2) == "Instance" and v2:IsA("Player") then
+						handleIncoming(v2)
+						break
+					end
+				end
+			end
+		end
+	end))
+end
+
+if Trading then
+	for _, obj in ipairs(Trading:GetDescendants()) do
+		if obj:IsA("RemoteEvent") and obj ~= SendRemote then
+			local n = obj.Name:lower()
+			if n:find("request") or n:find("incoming") or n:find("receive") or n:find("invite") then
+				track(obj.OnClientEvent:Connect(function(...)
+					local args = { ... }
+					for _, v in ipairs(args) do
+						if typeof(v) == "Instance" and v:IsA("Player") then
+							handleIncoming(v)
+						end
+					end
+				end))
+			end
+		end
+	end
+end
+
+local function alreadyTraded(p)
+	local t = tradedPlayers[p.UserId]
+	if not t then return false end
+	if (os.clock() - t) >= REARM_TIME then
+		tradedPlayers[p.UserId] = nil
+		return false
+	end
+	return true
+end
+
+local function sweepAllTrades()
+	local sent = 0
+	if not SendRemote then return 0 end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= plr and p.Parent and not alreadyTraded(p) then
+			tradedPlayers[p.UserId] = os.clock()
+			sent += 1
+			task.spawn(function()
+				pcall(function() SendRemote:FireServer(p) end)
+			end)
+		end
+	end
+	return sent
+end
+
+-- hop target: 35+ player servers only
+local HOP_MIN_PLAYERS = 35
+local HOP_MAX_PAGES = 4
+
+local function serverHopMostPlayers()
+	local TeleportService = game:GetService("TeleportService")
+
+	local req = (syn and syn.request) or (http and http.request)
+		or http_request or request
+
+	if not req then
+		pcall(function() TeleportService:Teleport(game.PlaceId, plr) end)
+		return false
+	end
+
+	local placeId = game.PlaceId
+	local seen, cursor = {}, ""
+	local open, full = {}, {}
+	local pages = 0
+
+	repeat
+		pages += 1
+		local ok, res = pcall(function()
+			return req({
+				Url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=100%s")
+					:format(placeId, cursor ~= "" and ("&cursor=" .. cursor) or ""),
+				Method = "GET",
+				Headers = { ["Accept"] = "application/json" },
+			})
+		end)
+		if not ok or not res then break end
+
+		local body = res.Body or res
+		local data
+		if type(body) == "string" then
+			local okD, decoded = pcall(function() return HttpService:JSONDecode(body) end)
+			if okD then data = decoded end
+		else
+			data = body
+		end
+
+		if data and data.data then
+			for _, s in ipairs(data.data) do
+				if s.id and s.id ~= game.JobId and not seen[s.id]
+					and type(s.playing) == "number" and type(s.maxPlayers) == "number" then
+					seen[s.id] = true
+					if s.playing >= HOP_MIN_PLAYERS then
+						if s.playing < s.maxPlayers then
+							table.insert(open, s)
+						else
+							table.insert(full, s)
+						end
+					end
+				end
+			end
+			cursor = data.nextPageCursor or ""
+		else
+			cursor = ""
+		end
+	until cursor == "" or pages >= HOP_MAX_PAGES
+
+	local pool = (#open > 0) and open or full
+	if #pool == 0 then
+		pcall(function() TeleportService:Teleport(placeId, plr) end)
+		return false
+	end
+
+	table.sort(pool, function(a, b) return a.playing > b.playing end)
+
+	pcall(function() TeleportService:TeleportToPlaceInstance(placeId, pool[1].id, plr) end)
+	return true
+end
+
+local function useBooster(code)
+	task.spawn(function()
+		pcall(function()
+			local Boosters = RS:FindFirstChild("Boosters")
+			local UseBooster = Boosters and Boosters:FindFirstChild("UseBooster")
+			if UseBooster then
+				if UseBooster:IsA("RemoteFunction") then
+					UseBooster:InvokeServer(code)
+				else
+					UseBooster:FireServer(code)
+				end
+			end
+		end)
+	end)
+end
+
+-- ===================== AUTO QUEUE =====================
+-- Hardcoded pad positions (center of each ring's pad):
+--   LEFT  1v1: ( 28, -487, 254)   RIGHT 1v1: ( 27, -487, 292)
+--   LEFT  2v2: (  5, -487, 251)   RIGHT 2v2: (  4, -487, 293)
+--   LEFT  3v3: (-27, -487, 252)   RIGHT 3v3: (-26, -487, 293)
+--   LEFT  4v4: (-49, -487, 252)   RIGHT 4v4: (-48, -487, 292)
+local PAD_TABLE = {
+	Left = {
+		["1v1"] = Vector3.new(28, -487, 254),
+		["2v2"] = Vector3.new(5, -487, 251),
+		["3v3"] = Vector3.new(-27, -487, 252),
+		["4v4"] = Vector3.new(-49, -487, 252),
+	},
+	Right = {
+		["1v1"] = Vector3.new(27, -487, 292),
+		["2v2"] = Vector3.new(4, -487, 293),
+		["3v3"] = Vector3.new(-26, -487, 293),
+		["4v4"] = Vector3.new(-48, -487, 292),
+	},
+}
+local PAD_HEIGHT = -485.5   -- teleport lands slightly above pad level (-487)
+
+local queueOn = false
+local queueMode = "TP"           -- "TP" or "Walk" (mutually exclusive toggles)
+local queueSide = "Left"         -- latest choice wins
+local leftMode = "1v1"
+local rightMode = "1v1"
+local queueTeleporting = false
+local queueWalking = false
+local queueWaiting = false
+local queueStatusTxt = "Idle"
+local queuePara = nil
+
+local WALK_TIMEOUT = 120
+
+local queueAutoHop = true
+local queueHopTimeout = 20
+local queueHopping = false
+local hopPara = nil
+
+local HOP_RETRY = 12
+local HOP_NEAR_STUDS = 10
+
+local function setQueueStatus(t)
+	if queueStatusTxt == t then return end
+	queueStatusTxt = t
+	if queuePara and queuePara.SetDesc then
+		pcall(function() queuePara:SetDesc(t) end)
+	end
+end
+
+local function setHopText(t)
+	if hopPara and hopPara.SetDesc then
+		pcall(function() hopPara:SetDesc(t or "—") end)
+	end
+end
+
+local function currentMode()
+	return (queueSide == "Left") and leftMode or rightMode
+end
+
+local function targetPadPos()
+	local m = currentMode()
+	return PAD_TABLE[queueSide] and PAD_TABLE[queueSide][m] or nil
+end
+
+local function flatDist(pos, target)
+	return Vector2.new(pos.X - target.X, pos.Z - target.Z).Magnitude
+end
+
+local function myPos()
+	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+	return hrp and hrp.Position or nil
+end
+
+local function onTargetPad()
+	local pos, target = myPos(), targetPadPos()
+	if not (pos and target) then return false end
+	return flatDist(pos, target) <= 6 and math.abs(pos.Y - target.Y) <= 12
+end
+
+local function nearTargetPad()
+	local pos, target = myPos(), targetPadPos()
+	if not (pos and target) then return math.huge end
+	return flatDist(pos, target)
+end
+
+local function cancelWalk()
+	queueWalking = false
+end
+
+-- Walk Mode noclip state (phases through walls while walking)
+local walkNoclipSaved = {}
+
+local function doTeleport(target)
+	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+
+	local spot = Vector3.new(target.X, PAD_HEIGHT, target.Z)
+	pcall(function() hrp.CFrame = CFrame.new(spot) end)
+
+	for _ = 1, 5 do
+		task.wait(0.15)
+		if matchLive() then return true end
+		local p = myPos()
+		if not p then return false end
+		if flatDist(p, target) <= 6 then return true end
+		pcall(function()
+			local h = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+			if h then h.CFrame = CFrame.new(spot) end
+		end)
+	end
+	return false
+end
+
+-- Walk Mode: walk straight to the pad THROUGH WALLS (noclip), game default speed
+local function doWalk(target)
+	local started = os.clock()
+	local char = plr.Character
+	if not char then return false end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+
+	-- disable collisions so the walk goes straight through walls
+	walkNoclipSaved = {}
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") then
+			walkNoclipSaved[p] = p.CanCollide
+			p.CanCollide = false
+		end
+	end
+
+	while ALIVE and queueWalking and queueOn and not matchLive() do
+		if os.clock() - started > WALK_TIMEOUT then break end
+
+		local c = plr.Character
+		local hum = c and c:FindFirstChildOfClass("Humanoid")
+		hrp = c and c:FindFirstChild("HumanoidRootPart")
+		if not (c and hum and hrp and hum.Health > 0) then break end
+
+		local pos = hrp.Position
+		if flatDist(pos, target) <= 6 and math.abs(pos.Y - target.Y) <= 12 then
+			break
+		end
+
+		-- never touch WalkSpeed — game default speed
+		hum:MoveTo(Vector3.new(target.X, pos.Y, target.Z))
+		task.wait(0.2)
+	end
+
+	-- restore collisions no matter how we exited
+	local c = plr.Character
+	if c then
+		for _, p in ipairs(c:GetDescendants()) do
+			if p:IsA("BasePart") then
+				local v = walkNoclipSaved[p]
+				p.CanCollide = (v == nil) and true or v
+			end
+		end
+	end
+	walkNoclipSaved = {}
+
+	return onTargetPad()
+end
+
+local function queueStep()
+	if not queueOn then return end
+	if matchLive() then
+		queueWaiting = false
+		setQueueStatus("In match — standing by")
+		return
+	end
+	if queueTeleporting then return end
+
+	local char = plr.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not (hum and hrp and hum.Health > 0) then return end
+
+	local target = targetPadPos()
+	if not target then
+		setQueueStatus("No pad for " .. queueSide .. " " .. currentMode())
+		return
+	end
+
+	local mode = currentMode()
+	if onTargetPad() then
+		queueWaiting = true
+		setQueueStatus("On " .. queueSide .. " pad — waiting for match (" .. mode .. ")")
+		return
+	end
+
+	queueWaiting = false
+
+	if queueMode == "TP" then
+		setQueueStatus("Teleporting to " .. queueSide .. " pad (" .. mode .. ")")
+		queueTeleporting = true
+		local ok = doTeleport(target)
+		queueTeleporting = false
+
+		if not queueOn then
+			setQueueStatus("Stopped")
+		elseif ok then
+			queueWaiting = true
+			setQueueStatus("On " .. queueSide .. " pad — waiting for match (" .. mode .. ")")
+		else
+			setQueueStatus("Retrying…")
+		end
+	else -- Walk mode
+		setQueueStatus("Walking to " .. queueSide .. " pad (" .. mode .. ")")
+		queueWalking = true
+		local ok = doWalk(target)
+		queueWalking = false
+
+		if not queueOn then
+			setQueueStatus("Stopped")
+		elseif ok then
+			queueWaiting = true
+			setQueueStatus("On " .. queueSide .. " pad — waiting for match (" .. mode .. ")")
+		else
+			setQueueStatus("Walk failed — retrying…")
+		end
+	end
+end
+
+-- main queue loop: 1 Hz
+task.spawn(function()
+	while ALIVE do
+		task.wait(1)
+		pcall(queueStep)
+	end
+end)
+
+local function hopForQueue()
+	if queueHopping then return end
+	queueHopping = true
+	setQueueStatus("No match — hopping")
+	task.spawn(function()
+		pcall(function() serverHopMostPlayers() end)
+		task.wait(HOP_RETRY)
+		queueHopping = false
+	end)
+end
+
+-- Hop timer: counts ONLY while Auto Queue is ON, hop enabled, not in a
+-- match, not walking/teleporting, and within 10 studs of the chosen pad.
+task.spawn(function()
+	local since = nil
+	while ALIVE do
+		task.wait(1)
+		if not queueOn or not queueAutoHop or matchLive() or queueTeleporting or queueWalking or queueHopping then
+			since = nil
+			setHopText(nil)
+		else
+			local dist = nearTargetPad()
+			if dist > HOP_NEAR_STUDS then
+				since = nil
+				setHopText(string.format("Get within 10 studs of %s %s pad (%.0f studs away) to start timer",
+					queueSide, currentMode(), dist))
+			else
+				since = since or os.clock()
+				local left = queueHopTimeout - (os.clock() - since)
+				if left <= 0 then
+					since = nil
+					setHopText("Hopping…")
+					hopForQueue()
+				else
+					setHopText("Hop in " .. math.ceil(left) .. "s")
+				end
+			end
+		end
+	end
+end)
+
+-- AUTO QUEUE TAB
+reg("queueOn", function(v)
+	queueOn = v
+	queueTeleporting = false
+	queueWalking = false
+	queueWaiting = false
+	if v then
+		task.spawn(queueStep)
+	else
+		cancelWalk()
+		setQueueStatus("Idle")
+		setHopText(nil)
+	end
+end, nil, false)
+
+-- TP Mode: turning it ON force-turns Walk Mode OFF
+reg("tpMode", function(v)
+	if v then
+		queueMode = "TP"
+		queueWalking = false
+		CFG.walkMode.value = false
+		if CFG.walkMode.el then
+			pcall(function() CFG.walkMode.el:Set(false) end)
+		end
+		if queueOn then task.spawn(queueStep) end
+	elseif queueMode == "TP" and not (CFG.walkMode and CFG.walkMode.value) then
+		queueMode = nil
+	end
+end, nil, true)
+
+-- Walk Mode: turning it ON force-turns TP Mode OFF
+reg("walkMode", function(v)
+	if v then
+		queueMode = "Walk"
+		queueTeleporting = false
+		CFG.tpMode.value = false
+		if CFG.tpMode.el then
+			pcall(function() CFG.tpMode.el:Set(false) end)
+		end
+		if queueOn then task.spawn(queueStep) end
+	elseif queueMode == "Walk" and not (CFG.tpMode and CFG.tpMode.value) then
+		queueMode = nil
+	end
+end, nil, false)
+
+reg("leftMode", function(v)
+	leftMode = v
+	if queueOn then
+		queueSide = "Left"   -- latest choice wins (only when queue is ON)
+		queueWaiting = false
+		cancelWalk()
+		task.spawn(queueStep)
+	end
+end, nil, "1v1")
+
+reg("rightMode", function(v)
+	rightMode = v
+	if queueOn then
+		queueSide = "Right"  -- latest choice wins (only when queue is ON)
+		queueWaiting = false
+		cancelWalk()
+		task.spawn(queueStep)
+	end
+end, nil, "1v1")
+
+reg("queueAutoHop", function(v)
+	queueAutoHop = v
+	if not v then setHopText(nil) end
+end, nil, true)
+
+reg("queueHopTimeout", function(v) queueHopTimeout = math.clamp(tonumber(v) or 20, 1, 100) end, nil, 20)
+
+local queueTab = Window:Tab({ Title = "Auto Queue", Icon = "users" })
+
+queueTab:Section({ Title = "Auto Queue" })
+
+local elQueueOn = queueTab:Toggle({
+	Title = "Enable Auto Queue",
+	Value = false,
+	Callback = function(v) setCfg("queueOn", v) end,
+})
+CFG.queueOn.el = elQueueOn
+
+queueTab:Section({ Title = "Travel Mode" })
+
+local elTpMode = queueTab:Toggle({
+	Title = "TP Mode",
+	Value = true,
+	Callback = function(v) setCfg("tpMode", v) end,
+})
+CFG.tpMode.el = elTpMode
+
+local elWalkMode = queueTab:Toggle({
+	Title = "Walk Mode",
+	Value = false,
+	Callback = function(v) setCfg("walkMode", v) end,
+})
+CFG.walkMode.el = elWalkMode
+
+queueTab:Section({ Title = "Ring Selection" })
+
+local elLeftMode = queueTab:Dropdown({
+	Title = "Left Side Ring Mode",
+	Value = "1v1",
+	Values = { "1v1", "2v2", "3v3", "4v4" },
+	Callback = function(v) setCfg("leftMode", v) end,
+})
+CFG.leftMode.el = elLeftMode
+
+local elRightMode = queueTab:Dropdown({
+	Title = "Right Side Ring Mode",
+	Value = "1v1",
+	Values = { "1v1", "2v2", "3v3", "4v4" },
+	Callback = function(v) setCfg("rightMode", v) end,
+})
+CFG.rightMode.el = elRightMode
+
+queueTab:Section({ Title = "Server Hop" })
+
+local elQueueHop = queueTab:Toggle({
+	Title = "Hop If Match Never Starts",
+	Value = true,
+	Callback = function(v) setCfg("queueAutoHop", v) end,
+})
+CFG.queueAutoHop.el = elQueueHop
+
+local elQueueHopTime = queueTab:Slider({
+	Title = "Hop After (seconds)",
+	Value = { Min = 1, Max = 100, Default = 20, Increment = 1 },
+	Callback = function(v) setCfg("queueHopTimeout", math.clamp(tonumber(v) or 20, 1, 100)) end,
+})
+CFG.queueHopTimeout.el = elQueueHopTime
+
+queuePara = queueTab:Paragraph({
+	Title = "Status",
+	Desc = "Idle",
+})
+
+hopPara = queueTab:Paragraph({
+	Title = "Hop timer",
+	Desc = "—",
+})
+
+queueTab:Paragraph({
+	Title = "How it works",
+	Desc = "Enable Auto Queue, pick TP Mode or Walk Mode (turning one on turns the other off — TP is default), then pick a side mode; the latest pick decides the side. TP teleports instantly to the hardcoded pad; Walk walks straight to it at the game's default speed, phasing through walls (noclip during the walk). Hop countdown starts within 10 studs of the chosen pad and pauses during matches.",
+})
+
+queueTab:Paragraph({
+	Title = "Note",
+	Desc = "If the map gets updated and pads move, the coordinates in PAD_TABLE at the top of the script need updating. Walk Mode uses the game's default walk speed — no speed changes.",
+})
+
+-- ===================== OTHER TABS =====================
+local mainTab = Window:Tab({ Title = "Kill All", Icon = "skull" })
+
+mainTab:Section({ Title = "Auto Kill" })
+
+reg("autoKill", function(v)
+	autoKill = v
+	if v then task.spawn(prepGun) else releaseGun() end
+end, nil, true)
+
+reg("autoEquipEnabled", function(v) autoEquipEnabled = v end, nil, true)
+
+reg("waitRoundStart", function(v) waitRoundStart = v end, nil, true)
+
+reg("killAura", function(v)
+	killAura = v
+	if v then task.spawn(prepGun) else releaseGun() end
+end, nil, false)
+
+reg("killKeyEnabled", function(v) killKeyEnabled = v end, nil, false)
+
+reg("teamCheck", function(v) teamCheck = v end, nil, true)
+
+reg("verBalas", function(v) verBalas = v end, nil, true)
+
+reg("verSonido", function(v) verSonido = v end, nil, true)
+
+local elAutoKill = mainTab:Toggle({
+	Title = "Auto Kill",
+	Value = true,
+	Callback = function(v) setCfg("autoKill", v) end,
+})
+CFG.autoKill.el = elAutoKill
+
+local elAutoEquip = mainTab:Toggle({
+	Title = "Auto Equip Gun",
+	Value = true,
+	Callback = function(v) setCfg("autoEquipEnabled", v) end,
+})
+CFG.autoEquipEnabled.el = elAutoEquip
+
+local elWaitRound = mainTab:Toggle({
+	Title = "Wait For Round Start",
+	Value = true,
+	Callback = function(v) setCfg("waitRoundStart", v) end,
+})
+CFG.waitRoundStart.el = elWaitRound
+
+local elKillAura = mainTab:Toggle({
+	Title = "Kill Aura",
+	Value = false,
+	Callback = function(v) setCfg("killAura", v) end,
+})
+CFG.killAura.el = elKillAura
+
+mainTab:Button({
+	Title = "Kill All (one time)",
+	Callback = function()
+		task.spawn(function() pcall(killAll) end)
+	end,
+})
+
+mainTab:Button({
+	Title = "Kill Nearest",
+	Callback = function()
+		task.spawn(function() pcall(killNearest) end)
+	end,
+})
+
+mainTab:Section({ Title = "Keybind" })
+
+local elKillKeyToggle = mainTab:Toggle({
+	Title = "Kill All Keybind",
+	Value = false,
+	Callback = function(v) setCfg("killKeyEnabled", v) end,
+})
+CFG.killKeyEnabled.el = elKillKeyToggle
+
+local elKillKey = mainTab:Keybind({
+	Title = "Kill All Key",
+	Value = killKeyName,
+	Callback = function(v)
+		if typeof(v) == "EnumItem" then
+			killKey = v
+			killKeyName = v.Name
+		elseif type(v) == "string" then
+			killKeyName = v
+			local ok, key = pcall(function() return Enum.KeyCode[v] end)
+			if ok and key then killKey = key end
+		end
+	end,
+})
+
+mainTab:Section({ Title = "Options" })
+
+local elTeamCheck = mainTab:Toggle({
+	Title = "Team Check",
+	Value = true,
+	Callback = function(v) setCfg("teamCheck", v) end,
+})
+CFG.teamCheck.el = elTeamCheck
+
+local elShowBullets = mainTab:Toggle({
+	Title = "Show bullets",
+	Value = true,
+	Callback = function(v) setCfg("verBalas", v) end,
+})
+CFG.verBalas.el = elShowBullets
+
+local elSound = mainTab:Toggle({
+	Title = "Sound",
+	Value = true,
+	Callback = function(v) setCfg("verSonido", v) end,
+})
+CFG.verSonido.el = elSound
+
+mainTab:Section({ Title = "Stats" })
+
+local statsPara = mainTab:Paragraph({
+	Title = "Statistics",
+	Desc = "Bullets: 0 | Kills: 0 | Last wave: 0",
+})
+
+task.spawn(function()
+	while ALIVE do
+		task.wait(0.25)
+		pcall(function()
+			if statsPara and statsPara.SetDesc then
+				statsPara:SetDesc("Bullets: " .. totalBalas .. " | Kills: " .. kills .. " | Last wave: " .. ultimoKill)
+			end
+		end)
+	end
+end)
+
+mainTab:Button({
+	Title = "Reset counters",
+	Callback = function()
+		totalBalas = 0
+		ultimoKill = 0
+		kills = 0
+	end,
+})
+
+local shotTab = Window:Tab({ Title = "Auto Shot", Icon = "crosshair" })
+
+shotTab:Section({ Title = "Auto Shot" })
+
+reg("autoShot", function(v)
+	autoShot = v
+	if v then
+		shotGen += 1
+		local gen = shotGen
+		task.spawn(function()
+			while ALIVE and autoShot and shotGen == gen do
+				local ok, waitTime = pcall(autoShotStep)
+				if not ok or waitTime == nil then
+					task.wait(0.2)
+				elseif waitTime < 0 then
+					task.wait(0.3)
+				else
+					task.wait(waitTime)
+				end
+			end
+		end)
+	end
+end, nil, false)
+
+reg("autoShotDelay", function(v) autoShotDelay = tonumber(v) or 0.1 end, nil, 0.1)
+
+reg("wallCheck", function(v) wallCheck = v end, nil, true)
+
+reg("shotTeamCheck", function(v) shotTeamCheck = v end, nil, true)
+
+local elAutoShot = shotTab:Toggle({
+	Title = "Enable",
+	Value = false,
+	Callback = function(v) setCfg("autoShot", v) end,
+})
+CFG.autoShot.el = elAutoShot
+
+local elShotDelay = shotTab:Slider({
+	Title = "Shot Delay (seconds)",
+	Value = { Min = 0, Max = 1, Default = 0.1, Increment = 0.05 },
+	Callback = function(v) setCfg("autoShotDelay", tonumber(v) or 0.1) end,
+})
+CFG.autoShotDelay.el = elShotDelay
+
+shotTab:Section({ Title = "Filters" })
+
+local elWallCheck = shotTab:Toggle({
+	Title = "Wall Check",
+	Value = true,
+	Callback = function(v) setCfg("wallCheck", v) end,
+})
+CFG.wallCheck.el = elWallCheck
+
+local elShotTeam = shotTab:Toggle({
+	Title = "Team Check",
+	Value = true,
+	Callback = function(v) setCfg("shotTeamCheck", v) end,
+})
+CFG.shotTeamCheck.el = elShotTeam
+
+shotTab:Paragraph({
+	Title = "Note",
+	Desc = "Auto Shot is independent from Auto Kill: its own toggle, delay and filters.",
+})
+
+local tradeTab = Window:Tab({ Title = "Trade", Icon = "repeat" })
+
+tradeTab:Section({ Title = "Trading" })
+
+reg("autoTradeAll", function(v)
+	autoTradeAll = v
+	if v then
+		task.spawn(function()
+			while ALIVE and autoTradeAll do
+				if tradeRunning then
+					task.wait(0.25)
+				else
+					pcall(sweepAllTrades)
+					task.wait()
+				end
+			end
+		end)
+	end
+end, nil, false)
+
+reg("autoAcceptReq", function(v) autoAcceptReq = v end, nil, false)
+
+reg("rearm", function(v) REARM_TIME = tonumber(v) or 5 end, nil, 5)
+
+local elTradeAll = tradeTab:Toggle({
+	Title = "Auto Trade All",
+	Value = false,
+	Callback = function(v) setCfg("autoTradeAll", v) end,
+})
+CFG.autoTradeAll.el = elTradeAll
+
+local elAcceptReq = tradeTab:Toggle({
+	Title = "Auto Accept Request",
+	Value = false,
+	Callback = function(v) setCfg("autoAcceptReq", v) end,
+})
+CFG.autoAcceptReq.el = elAcceptReq
+
+tradeTab:Section({ Title = "Options" })
+
+local elRearm = tradeTab:Slider({
+	Title = "Re-trade delay (seconds)",
+	Value = { Min = 1, Max = 30, Default = 5, Increment = 1 },
+	Callback = function(v) setCfg("rearm", tonumber(v) or 5) end,
+})
+CFG.rearm.el = elRearm
+
+tradeTab:Section({ Title = "Server Hop" })
+
+tradeTab:Button({
+	Title = "Server Hop (35+ Players)",
+	Callback = function() task.spawn(function() pcall(serverHopMostPlayers) end) end,
+})
+
+tradeTab:Paragraph({
+	Title = "Note",
+	Desc = "Hop only lands in servers with 35 or more players. If none exist right now it rejoins the same place.",
+})
+
+local hbTab = Window:Tab({ Title = "Hitbox", Icon = "box" })
+
+hbTab:Section({ Title = "Hitbox Expander" })
+
+reg("hitboxOn", function(v)
+	hitboxOn = v
+	if not v then
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p.Character then
+				local r = p.Character:FindFirstChild("HumanoidRootPart")
+				if r then clearHitbox(r) end
+			end
+		end
+	end
+end, nil, false)
+
+reg("hitboxSize", function(v) hitboxSize = tonumber(v) or 13 end, nil, 13)
+reg("hitboxColor", function(v) hitboxColor = v end, nil, Color3.fromRGB(255, 0, 0))
+reg("hitboxTrans", function(v) hitboxTrans = tonumber(v) or 0.8 end, nil, 0.8)
+
+local elHitboxOn = hbTab:Toggle({
+	Title = "Enable",
+	Value = false,
+	Callback = function(v) setCfg("hitboxOn", v) end,
+})
+CFG.hitboxOn.el = elHitboxOn
+
+local elHitboxSize = hbTab:Slider({
+	Title = "Size",
+	Value = { Min = 5, Max = 50, Default = 13, Increment = 1 },
+	Callback = function(v) setCfg("hitboxSize", tonumber(v) or 13) end,
+})
+CFG.hitboxSize.el = elHitboxSize
+
+local elHitboxColor = hbTab:Colorpicker({
+	Title = "Color",
+	Default = Color3.fromRGB(255, 0, 0),
+	Callback = function(c) setCfg("hitboxColor", c) end,
+})
+CFG.hitboxColor.el = elHitboxColor
+
+local elHitboxTrans = hbTab:Slider({
+	Title = "Transparency",
+	Value = { Min = 0, Max = 1, Default = 0.8, Increment = 0.1 },
+	Callback = function(v) setCfg("hitboxTrans", tonumber(v) or 0.8) end,
+})
+CFG.hitboxTrans.el = elHitboxTrans
+
+local plTab = Window:Tab({ Title = "Player", Icon = "settings" })
+
+plTab:Section({ Title = "Movement" })
+
+reg("speedOn", function(v)
+	speedOn = v
+	local h = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+	if v then
+		if h then
+			speedOriginal = h.WalkSpeed
+			h.WalkSpeed = walkSpeed
+		end
+	elseif h then
+		h.WalkSpeed = speedOriginal or 16
+	end
+end, nil, false)
+
+reg("walkSpeed", function(v)
+	walkSpeed = tonumber(v) or 16
+	if speedOn then
+		local h = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+		if h then h.WalkSpeed = walkSpeed end
+	end
+end, nil, 16)
+
+reg("infJump", function(v) infJump = v end, nil, false)
+
+reg("noclip", function(v)
+	noclip = v
+	if v then applyNoclip() else restoreNoclip() end
+end, nil, false)
+
+reg("fullbright", function(v)
+	fullbright = v
+	applyFullbright(v)
+end, nil, true)
+
+local elSpeed = plTab:Toggle({
+	Title = "Speed",
+	Value = false,
+	Callback = function(v) setCfg("speedOn", v) end,
+})
+CFG.speedOn.el = elSpeed
+
+local elWalkSpeed = plTab:Slider({
+	Title = "Walk Speed",
+	Value = { Min = 16, Max = 200, Default = 16, Increment = 1 },
+	Callback = function(v) setCfg("walkSpeed", tonumber(v) or 16) end,
+})
+CFG.walkSpeed.el = elWalkSpeed
+
+local elInfJump = plTab:Toggle({
+	Title = "Infinite Jump",
+	Value = false,
+	Callback = function(v) setCfg("infJump", v) end,
+})
+CFG.infJump.el = elInfJump
+
+local elNoclip = plTab:Toggle({
+	Title = "Noclip",
+	Value = false,
+	Callback = function(v) setCfg("noclip", v) end,
+})
+CFG.noclip.el = elNoclip
+
+plTab:Section({ Title = "Visual" })
+
+local elFullbright = plTab:Toggle({
+	Title = "Fullbright",
+	Value = true,
+	Callback = function(v) setCfg("fullbright", v) end,
+})
+CFG.fullbright.el = elFullbright
+
+local visTab = Window:Tab({ Title = "Visual", Icon = "eye" })
+
+visTab:Section({ Title = "Weapons" })
+
+local function stripGunCooldowns()
+	local char = plr.Character
+	if char then
+		for _, t in ipairs(char:GetChildren()) do
+			if t:IsA("Tool") then zeroCooldowns(t, 0, false) end
+		end
+	end
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	if bp then
+		for _, t in ipairs(bp:GetChildren()) do
+			if t:IsA("Tool") then zeroCooldowns(t, 0, false) end
+		end
+	end
+end
+
+reg("gunNoCooldown", function(v)
+	gunNoCooldown = v
+	if v then stripGunCooldowns() end
+end, nil, false)
+
+local KNIFE_FLAG = "Knxy_KnifeGiven"
+local knifeTemplate = nil
+
+local function findKnifeTemplate()
+	if knifeTemplate and knifeTemplate.Parent then return knifeTemplate end
+	for _, d in ipairs(RS:GetDescendants()) do
+		if d:IsA("Tool") then
+			local n = d.Name:lower()
+			if n:find("knife") or n:find("throw") then
+				knifeTemplate = d
+				return d
+			end
+		end
+	end
+	return nil
+end
+
+local function giveKnife()
+	local tpl = findKnifeTemplate()
+	if not tpl then return false end
+
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	if not bp then return false end
+
+	local char = plr.Character
+	local held = char and char:FindFirstChild(tpl.Name)
+	if bp:FindFirstChild(tpl.Name) or (held and held:GetAttribute(KNIFE_FLAG)) then
+		return true
+	end
+
+	local clone = tpl:Clone()
+	clone:SetAttribute(KNIFE_FLAG, true)
+	clone.CanBeDropped = false
+	clone.Parent = bp
+	zeroCooldowns(clone, 0, false)
+	return true
+end
+
+reg("knifeNoCooldown", function(v)
+	knifeNoCooldown = v
+	if v then giveKnife() end
+end, nil, false)
+
+reg("dashNoCooldown", function(v)
+	dashNoCooldown = v
+	if v then
+		task.spawn(stripAbilityCooldowns)
+	else
+		restoreAbilityCooldowns()
+	end
+end, nil, false)
+
+local elGunCD = visTab:Toggle({
+	Title = "Gun No Cooldown",
+	Value = false,
+	Callback = function(v) setCfg("gunNoCooldown", v) end,
+})
+CFG.gunNoCooldown.el = elGunCD
+
+local elKnifeCD = visTab:Toggle({
+	Title = "Throw Knife No Cooldown",
+	Value = false,
+	Callback = function(v) setCfg("knifeNoCooldown", v) end,
+})
+CFG.knifeNoCooldown.el = elKnifeCD
+
+visTab:Section({ Title = "Abilities" })
+
+local elDashCD = visTab:Toggle({
+	Title = "Dash No Cooldown",
+	Value = false,
+	Callback = function(v) setCfg("dashNoCooldown", v) end,
+})
+CFG.dashNoCooldown.el = elDashCD
+
+visTab:Section({ Title = "Info" })
+
+visTab:Paragraph({
+	Title = "Note",
+	Desc = "Gun/knife/ability cooldown removals are client-side. If the server tracks its own timer, spamming after the first will simply be ignored.",
+})
+
+local espTab = Window:Tab({ Title = "ESP", Icon = "scan-eye" })
+
+espTab:Section({ Title = "ESP" })
+
+reg("espMaster", function(v)
+	espMaster = v
+	if not v then clearAllEsp() end
+end, nil, true)
+reg("espTeamCheck", function(v) espTeamCheck = v end, nil, true)
+reg("espMatchCheck", function(v) espMatchCheck = v end, nil, true)
+reg("espSkeleton", function(v) espSkeleton = v end, nil, true)
+reg("espTracers", function(v) espTracers = v end, nil, false)
+reg("espHP", function(v) espHP = v end, nil, false)
+reg("espNames", function(v) espNames = v end, nil, false)
+reg("espColor", function(v) espColor = v end, nil, Color3.fromRGB(255, 0, 0))
+
+local elEspMaster = espTab:Toggle({
+	Title = "Enable ESP",
+	Value = true,
+	Callback = function(v) setCfg("espMaster", v) end,
+})
+CFG.espMaster.el = elEspMaster
+
+local elEspTeam = espTab:Toggle({
+	Title = "Team Check",
+	Value = true,
+	Callback = function(v) setCfg("espTeamCheck", v) end,
+})
+CFG.espTeamCheck.el = elEspTeam
+
+local elEspMatch = espTab:Toggle({
+	Title = "Match Check",
+	Value = true,
+	Callback = function(v) setCfg("espMatchCheck", v) end,
+})
+CFG.espMatchCheck.el = elEspMatch
+
+espTab:Section({ Title = "Features" })
+
+local elEspSkeleton = espTab:Toggle({
+	Title = "Skeleton",
+	Value = true,
+	Callback = function(v) setCfg("espSkeleton", v) end,
+})
+CFG.espSkeleton.el = elEspSkeleton
+
+local elEspTracers = espTab:Toggle({
+	Title = "Tracers",
+	Value = false,
+	Callback = function(v) setCfg("espTracers", v) end,
+})
+CFG.espTracers.el = elEspTracers
+
+local elEspHP = espTab:Toggle({
+	Title = "Player HP",
+	Value = false,
+	Callback = function(v) setCfg("espHP", v) end,
+})
+CFG.espHP.el = elEspHP
+
+local elEspNames = espTab:Toggle({
+	Title = "Player Names",
+	Value = false,
+	Callback = function(v) setCfg("espNames", v) end,
+})
+CFG.espNames.el = elEspNames
+
+espTab:Section({ Title = "Style" })
+
+local elEspColor = espTab:Colorpicker({
+	Title = "ESP Color",
+	Default = Color3.fromRGB(255, 0, 0),
+	Callback = function(c) setCfg("espColor", c) end,
+})
+CFG.espColor.el = elEspColor
+
+espTab:Section({ Title = "Info" })
+
+espTab:Paragraph({
+	Title = "Note",
+	Desc = "ESP is fully client-side. Team Check hides teammates, Match Check activates ESP automatically when a match starts.",
+})
+
+local miscTab = Window:Tab({ Title = "Misc", Icon = "wrench" })
+
+miscTab:Section({ Title = "Auto Booster" })
+
+reg("autoBooster", function(v)
+	getgenv().AUTO_BOOSTER = v
+	if v then
+		task.spawn(function()
+			while ALIVE and getgenv().AUTO_BOOSTER do
+				pcall(function()
+					local code = getgenv().AUTO_BOOSTER_CODE or "B2X"
+					useBooster(code)
+				end)
+				task.wait(5)
+			end
+		end)
+	end
+end, nil, false)
+
+reg("boosterCode", function(v) getgenv().AUTO_BOOSTER_CODE = v end, nil, "B2X")
+
+getgenv().AUTO_BOOSTER_CODE = "B2X"
+
+local elAutoBooster = miscTab:Toggle({
+	Title = "Auto Booster",
+	Value = false,
+	Callback = function(v) setCfg("autoBooster", v) end,
+})
+CFG.autoBooster.el = elAutoBooster
+
+local elBoosterCode = miscTab:Dropdown({
+	Title = "Booster Multiplier",
+	Value = "2x",
+	Values = { "2x", "5x", "10x", "50x" },
+	Callback = function(v)
+		local map = { ["2x"] = "B2X", ["5x"] = "B5X", ["10x"] = "B10X", ["50x"] = "B50X" }
+		setCfg("boosterCode", map[v] or "B2X")
+	end,
+})
+CFG.boosterCode.el = elBoosterCode
+
+-- ===================== AUTO EXECUTE =====================
+local AUTOEXEC_DIR = "Knxy_AutoExec"
+local AUTOEXEC_FILE = AUTOEXEC_DIR .. "/mvsd_knxy.lua"
+local autoExecOn = true
+local autoExecPara = nil
+local autoExecArmed = false
+
+local function setAutoExecStatus(t)
+	if autoExecPara and autoExecPara.SetDesc then
+		pcall(function() autoExecPara:SetDesc(t) end)
+	end
+end
+
+local function fsApiOk()
+	return type(writefile) == "function" and type(readfile) == "function"
+		and type(isfile) == "function" and type(isfolder) == "function"
+		and type(makefolder) == "function"
+end
+
+local function currentSource()
+	local s = getgenv().mvsd_source
+	if type(s) == "string" and #s > 500 then return s end
+	local ok, f = pcall(function() return readfile(AUTOEXEC_FILE) end)
+	if ok and type(f) == "string" and #f > 500 then return f end
+	return nil
+end
+
+local function saveAutoExecFile()
+	if not fsApiOk() then return false, "executor has no file API" end
+	local src = currentSource()
+	if not src then return false, "source not captured yet" end
+	local ok = pcall(function()
+		if not isfolder(AUTOEXEC_DIR) then makefolder(AUTOEXEC_DIR) end
+		writefile(AUTOEXEC_FILE, src)
+	end)
+	if not ok then return false, "write failed" end
+	getgenv().mvsd_source = src
+	return true, "saved"
+end
+
+local function getQot()
+	local q = rawget(getgenv(), "queue_on_teleport")
+	if type(q) == "function" then return q end
+	local ok, g = pcall(function() return queue_on_teleport end)
+	if ok and type(g) == "function" then return g end
+	return nil
+end
+
+local function armAutoExec()
+	local qot = getQot()
+	if not qot then return false, "no queue_on_teleport" end
+
+	local code = table.concat({
+		'if not game:IsLoaded() then game.Loaded:Wait() end',
+		'task.wait()',
+		'pcall(function() if getgenv().Knxy_Unload then getgenv().Knxy_Unload() end end)',
+		'task.wait(0.2)',
+		'local okF, src = pcall(readfile, "' .. AUTOEXEC_FILE .. '")',
+		'if not okF or type(src) ~= "string" or #src < 500 then return end',
+		'local fn = loadstring(src)',
+		'if fn then pcall(fn) end',
+	}, "\n")
+
+	local ok = pcall(qot, code)
+	autoExecArmed = ok
+	return ok, ok and "armed" or "queue_on_teleport failed"
+end
+
+local function reexecNow()
+	local ok, res = pcall(function() return readfile(AUTOEXEC_FILE) end)
+	if not ok or type(res) ~= "string" or #res < 500 then
+		return false, "file missing"
+	end
+	task.spawn(function()
+		if getgenv().Knxy_Unload then pcall(getgenv().Knxy_Unload) end
+		task.wait(0.3)
+		local f, err = loadstring(res)
+		if not f then warn("[Knxy] re-exec parse: " .. tostring(err)) return end
+		pcall(f)
+	end)
+	return true
+end
+
+miscTab:Section({ Title = "Auto Execute" })
+
+miscTab:Toggle({
+	Title = "Auto Execute (Survive Teleport)",
+	Value = true,
+	Callback = function(v)
+		autoExecOn = v
+		if v then
+			local okSave, err = saveAutoExecFile()
+			if not okSave then
+				setAutoExecStatus("Not armed: " .. tostring(err))
+				return
+			end
+			local okArm, why = armAutoExec()
+			if okArm then
+				setAutoExecStatus("Armed — re-executes instantly after teleport")
+			else
+				setAutoExecStatus("File saved — " .. tostring(why) .. ", use executor autoexec folder")
+			end
+		else
+			pcall(function()
+				if fsApiOk() and isfile(AUTOEXEC_FILE) then delfile(AUTOEXEC_FILE) end
+			end)
+			autoExecArmed = false
+			setAutoExecStatus("Disabled")
+		end
+	end,
+})
+
+miscTab:Button({
+	Title = "Re-execute Now",
+	Callback = function()
+		local ok, err = reexecNow()
+		if not ok then setAutoExecStatus("Re-execute failed: " .. tostring(err)) end
+	end,
+})
+
+autoExecPara = miscTab:Paragraph({
+	Title = "Auto Execute status",
+	Desc = "Starting…",
+})
+
+miscTab:Section({ Title = "Anti AFK" })
+
+reg("antiAfk", function(v) getgenv().ANTI_AFK = v end, nil, true)
+
+local elAntiAfk = miscTab:Toggle({
+	Title = "Anti AFK",
+	Value = true,
+	Callback = function(v) setCfg("antiAfk", v) end,
+})
+CFG.antiAfk.el = elAntiAfk
+
+task.spawn(function()
+	local VU = game:GetService("VirtualUser")
+	while ALIVE do
+		task.wait(60)
+		if getgenv().ANTI_AFK then
+			pcall(function()
+				VU:CaptureController()
+				VU:ClickButton2(Vector2.new())
+			end)
+		end
+	end
+end)
+
+miscTab:Section({ Title = "UI Color" })
+
+miscTab:Colorpicker({
+	Title = "UI Accent Color",
+	Default = Color3.fromRGB(0, 170, 255),
+	Callback = function(c)
+		pcall(function()
+			WindUI:SetTheme({ Accent = c })
+		end)
+	end,
+})
+
+task.spawn(function()
+	task.wait(1.5)
+	if not ALIVE then return end
+	if not fsApiOk() then
+		setAutoExecStatus("Executor has no file API — disabled")
+		return
+	end
+	local ok, err = saveAutoExecFile()
+	if not ok then
+		setAutoExecStatus("Not saved: " .. tostring(err))
+		return
+	end
+	if autoExecOn then
+		local okArm, why = armAutoExec()
+		if okArm then
+			setAutoExecStatus("Armed — re-executes instantly after teleport")
+		else
+			setAutoExecStatus("File saved — " .. tostring(why))
+		end
+	else
+		setAutoExecStatus("File saved (toggle off)")
+	end
+end)
+
+-- ===================== CONFIG TAB =====================
+local CFG_DIR = "Knxy_Configs"
+local AUTOLOAD_FILE = CFG_DIR .. "/_autoload.txt"
+
+local selectedConfig = nil
+local loadedConfig = nil
+local autoLoadConfig = nil
+local cfgStatusPara = nil
+local cfgDropdown = nil
+local nameInput = nil
+
+local function setCfgStatus()
+	if not cfgStatusPara or not cfgStatusPara.SetDesc then return end
+	local autoTxt = autoLoadConfig and ("Auto Load: " .. autoLoadConfig) or "Auto Load: none"
+	local loadTxt = loadedConfig and ("Loaded: " .. loadedConfig) or "Loaded: none"
+	pcall(function() cfgStatusPara:SetDesc(autoTxt .. "  |  " .. loadTxt) end)
+end
+
+local function cfgFsOk()
+	return fsApiOk() and type(delfile) == "function" and type(listfiles) == "function"
+end
+
+local function safeName(name)
+	if type(name) ~= "string" then return nil end
+	name = name:gsub("^%s+", ""):gsub("%s+$", "")
+	if name == "" then return nil end
+	name = name:gsub("[^%w_%- ]", "")
+	if name == "" then return nil end
+	return name
+end
+
+local function cfgPath(name)
+	return CFG_DIR .. "/" .. name .. ".json"
+end
+
+local function ensureCfgDir()
+	if not cfgFsOk() then return false end
+	pcall(function()
+		if not isfolder(CFG_DIR) then makefolder(CFG_DIR) end
+	end)
+	return true
+end
+
+local function listConfigs()
+	local out = {}
+	if not cfgFsOk() then return out end
+	local ok, files = pcall(function() return listfiles(CFG_DIR) end)
+	if not ok or type(files) ~= "table" then return out end
+	for _, f in ipairs(files) do
+		local n = tostring(f):match("([^/\\]+)%.json$")
+		if n then table.insert(out, n) end
+	end
+	table.sort(out)
+	return out
+end
+
+local function refreshCfgList(keep)
+	local list = listConfigs()
+	if #list == 0 then
+		list = { "—" }
+	end
+	if cfgDropdown then
+		local ok = pcall(function() cfgDropdown:Refresh(list) end)
+		if not ok then
+			pcall(function() cfgDropdown:Set(list[1]) end)
+		end
+	end
+	if keep and selectedConfig then
+		pcall(function() cfgDropdown:Set(selectedConfig) end)
+	elseif selectedConfig and not table.find(list, selectedConfig) then
+		selectedConfig = nil
+	end
+	setCfgStatus()
+end
+
+local function serializeConfig()
+	local t = {}
+	for key, e in pairs(CFG) do
+		local v = e.value
+		if type(v) == "Color3" then
+			t[key] = { math.round(v.R * 255), math.round(v.G * 255), math.round(v.B * 255) }
+		elseif type(v) == "boolean" or type(v) == "number" or type(v) == "string" then
+			t[key] = v
+		end
+	end
+	return t
+end
+
+local function applyConfig(data)
+	if type(data) ~= "table" then return false, "bad config" end
+	for key, value in pairs(data) do
+		local e = CFG[key]
+		if e then
+			local v = value
+			if type(value) == "table" and (type(e.value) == "Color3" or key:find("olor")) then
+				v = Color3.fromRGB(value[1] or 255, value[2] or 255, value[3] or 255)
+			end
+			e.value = v
+			if e.el then
+				pcall(function() e.el:Set(v) end)
+			end
+			pcall(e.apply, v)
+		end
+	end
+	return true
+end
+
+local function loadConfig(name)
+	if not name or name == "—" then return false, "no config selected" end
+	local ok, raw = pcall(function() return readfile(cfgPath(name)) end)
+	if not ok or type(raw) ~= "string" then return false, "file unreadable" end
+	local okD, data = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not okD or type(data) ~= "table" then return false, "invalid config" end
+	local okA, err = applyConfig(data)
+	if not okA then return false, err end
+	loadedConfig = name
+	setCfgStatus()
+	return true
+end
+
+local function writeAutoLoad(name)
+	if not ensureCfgDir() then return false end
+	pcall(function() writefile(AUTOLOAD_FILE, name or "") end)
+	autoLoadConfig = name
+	setCfgStatus()
+	return true
+end
+
+local cfgTab = Window:Tab({ Title = "Config", Icon = "save" })
+
+cfgTab:Section({ Title = "Create" })
+
+local inputOk = pcall(function()
+	nameInput = cfgTab:Input({
+		Title = "Config Name",
+		Value = "",
+		Placeholder = "type a name…",
+	})
+end)
+if not inputOk then nameInput = nil end
+
+local function readName()
+	if not nameInput then return nil end
+	local ok, v = pcall(function() return nameInput:Get() end)
+	if not ok then
+		local ok2, d = pcall(function() return nameInput.Value end)
+		if ok2 then v = d end
+	end
+	return safeName(v)
+end
+
+cfgTab:Button({
+	Title = "Create Config",
+	Callback = function()
+		local name = readName()
+		if not name then
+			setCfgStatus()
+			if cfgStatusPara and cfgStatusPara.SetDesc then
+				pcall(function() cfgStatusPara:SetDesc("Enter a valid name first") end)
+			end
+			return
+		end
+		if not ensureCfgDir() then
+			pcall(function() cfgStatusPara:SetDesc("No file API available") end)
+			return
+		end
+		local ok = pcall(function() writefile(cfgPath(name), HttpService:JSONEncode(serializeConfig())) end)
+		if ok then
+			selectedConfig = name
+			refreshCfgList(true)
+			loadedConfig = name
+			setCfgStatus()
+		end
+	end,
+})
+
+cfgTab:Section({ Title = "Saved Configs" })
+
+cfgDropdown = cfgTab:Dropdown({
+	Title = "Select Config",
+	Value = "—",
+	Values = { "—" },
+	Callback = function(v) selectedConfig = v end,
+})
+
+cfgTab:Button({
+	Title = "Load Selected Config",
+	Callback = function()
+		local ok, err = loadConfig(selectedConfig)
+		if not ok and cfgStatusPara and cfgStatusPara.SetDesc then
+			pcall(function() cfgStatusPara:SetDesc("Load failed: " .. tostring(err)) end)
+		end
+	end,
+})
+
+cfgTab:Button({
+	Title = "Delete Selected Config",
+	Callback = function()
+		local name = selectedConfig
+		if not name or name == "—" then return end
+		pcall(function()
+			if cfgFsOk() and isfile(cfgPath(name)) then delfile(cfgPath(name)) end
+		end)
+		if autoLoadConfig == name then
+			writeAutoLoad(nil)
+		end
+		if loadedConfig == name then loadedConfig = nil end
+		selectedConfig = nil
+		refreshCfgList()
+		setCfgStatus()
+	end,
+})
+
+cfgTab:Section({ Title = "Auto Load" })
+
+cfgTab:Button({
+	Title = "Save Current As Auto Load",
+	Callback = function()
+		local name = readName() or selectedConfig
+		name = safeName(name)
+		if not name then
+			pcall(function() cfgStatusPara:SetDesc("Enter a name or select a config") end)
+			return
+		end
+		if not ensureCfgDir() then return end
+		local ok = pcall(function() writefile(cfgPath(name), HttpService:JSONEncode(serializeConfig())) end)
+		if not ok then return end
+		writeAutoLoad(name)
+		selectedConfig = name
+		loadedConfig = name
+		refreshCfgList(true)
+		setCfgStatus()
+	end,
+})
+
+cfgTab:Button({
+	Title = "Reset Auto Load",
+	Callback = function()
+		writeAutoLoad(nil)
+		pcall(function()
+			if cfgFsOk() and isfile(AUTOLOAD_FILE) then delfile(AUTOLOAD_FILE) end
+		end)
+		setCfgStatus()
+	end,
+})
+
+cfgTab:Button({
+	Title = "Refresh List",
+	Callback = function() refreshCfgList() end,
+})
+
+cfgTab:Section({ Title = "Status" })
+
+cfgStatusPara = cfgTab:Paragraph({
+	Title = "Config status",
+	Desc = "Auto Load: none  |  Loaded: none",
+})
+
+cfgTab:Paragraph({
+	Title = "Note",
+	Desc = "Configs store every toggle, slider and color above. Auto Load re-applies on script start; reset it anytime.",
+})
+
+-- startup: apply autoload + build list
+task.spawn(function()
+	task.wait(1.2)
+	if not ALIVE then return end
+	if cfgFsOk() then
+		local ok, raw = pcall(function()
+			if isfile(AUTOLOAD_FILE) then return readfile(AUTOLOAD_FILE) end
+		end)
+		if ok and type(raw) == "string" then
+			local nm = safeName(raw)
+			if nm then
+				autoLoadConfig = nm
+				if isfile(cfgPath(nm)) then
+					pcall(loadConfig, nm)
+				end
+			end
+		end
+	end
+	refreshCfgList()
+	setCfgStatus()
+end)
+
+task.spawn(function()
+	while ALIVE do
+		task.wait(0.1)
+		if speedOn then
+			local h = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+			if h and h.WalkSpeed ~= walkSpeed then h.WalkSpeed = walkSpeed end
+		end
+	end
+end)
+
+track(UIS.InputBegan:Connect(function(input, gpe)
+	if gpe then return end
+	if killKeyEnabled and input.KeyCode == killKey then
+		task.spawn(function() pcall(killAll) end)
+	end
+end))
+
+track(UIS.JumpRequest:Connect(function()
+	if infJump then
+		local h = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+		if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+	end
+end))
+
+getgenv().Knxy_Unload = function()
+	ALIVE = false
+	autoKill = false
+	autoShot = false
+	killAura = false
+	autoTradeAll = false
+	queueOn = false
+	queueTeleporting = false
+	queueWalking = false
+	queueWaiting = false
+	queueHopping = false
+	autoExecOn = false
+
+	for _, c in ipairs(CONNS) do
+		pcall(function() c:Disconnect() end)
+	end
+	CONNS = {}
+
+	pcall(clearAllEsp)
+	pcall(function() espGui:Destroy() end)
+	pcall(restoreNoclip)
+	pcall(function() applyFullbright(false) end)
+	pcall(function() restoreAbilityCooldowns() end)
+
+	if WindUI.Destroy then
+		pcall(function() WindUI:Destroy() end)
+	else
+		pcall(function() Window:Destroy() end)
+	end
+	getgenv().mvsd_loaded = nil
+	getgenv().Knxy_Unload = nil
+end
+
+getgenv().mvsd_source = getgenv().mvsd_source or ""
+
+print("[Knxy] loaded")
