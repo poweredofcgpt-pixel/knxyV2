@@ -1,13 +1,55 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
 local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
--- one-time auto reset on execute (no UI)
+-- one-time auto reset on execute (server-recognized methods)
 task.spawn(function()
 	local char = player.Character or player.CharacterAdded:Wait()
 	local hum = char:WaitForChild("Humanoid", 5)
-	if hum and hum.Health > 0 then
-		hum.Health = 0
+	local hrp = char:WaitForChild("HumanoidRootPart", 5)
+	if not (hum and hum.Health > 0) then return end
+
+	-- method 1: respawn/reset remotes — try each, verify it worked
+	local candidates = {}
+	for _, d in ipairs(RS:GetDescendants()) do
+		if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+			local n = d.Name:lower()
+			if n:find("respawn") or n == "reset" or n:find("resetcharacter") or n:find("kill") then
+				table.insert(candidates, d)
+			end
+		end
+	end
+	for _, remote in ipairs(candidates) do
+		pcall(function()
+			if remote:IsA("RemoteFunction") then
+				remote:InvokeServer()
+			else
+				remote:FireServer()
+			end
+		end)
+		task.wait(0.5)
+		if hum.Health <= 0 or char.Parent == nil then return end
+	end
+
+	-- method 2: shoot yourself via ShootGun
+	local remotes = RS:FindFirstChild("Remotes")
+	local shootGun = remotes and remotes:FindFirstChild("ShootGun")
+	if shootGun and hrp and hum.Health > 0 then
+		pcall(function()
+			shootGun:FireServer(hrp.Position, hrp.Position, hrp, hrp.Position)
+		end)
+		task.wait(0.5)
+		if hum.Health <= 0 or char.Parent == nil then return end
+	end
+
+	-- method 3: void drop (server judges the fall death)
+	if hrp and hum.Health > 0 then
+		pcall(function()
+			hrp.CFrame = hrp.CFrame - Vector3.new(0, 500, 0)
+		end)
+		task.wait(1)
+		pcall(function() hum.Health = 0 end)
 	end
 end)
 
@@ -73,7 +115,6 @@ end
 getgenv().mvsd_loaded = true
 
 local HttpService = game:GetService("HttpService")
-local RS = game:GetService("ReplicatedStorage")
 local CS = game:GetService("CollectionService")
 local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
@@ -2130,6 +2171,10 @@ local function stripGunCooldowns()
 	end
 end
 
+local gunNoCooldown = false
+local knifeNoCooldown = false
+local dashNoCooldown = false
+
 reg("gunNoCooldown", function(v)
 	gunNoCooldown = v
 	if v then stripGunCooldowns() end
@@ -2624,7 +2669,7 @@ local function applyConfig(data)
 				v = Color3.fromRGB(value[1] or 255, value[2] or 255, value[3] or 255)
 			end
 			e.value = v
-			if e.el then
+			if e.el and key ~= "queueMode" then
 				pcall(function() e.el:Set(v) end)
 			end
 			pcall(e.apply, v)
