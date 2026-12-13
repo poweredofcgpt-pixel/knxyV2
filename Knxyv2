@@ -1256,11 +1256,8 @@ local function useBooster(code)
 end
 
 -- ===================== AUTO QUEUE =====================
--- Hardcoded pad positions (center of each ring's pad):
---   LEFT  1v1: ( 28, -487, 254)   RIGHT 1v1: ( 27, -487, 292)
---   LEFT  2v2: (  5, -487, 251)   RIGHT 2v2: (  4, -487, 293)
---   LEFT  3v3: (-27, -487, 252)   RIGHT 3v3: (-26, -487, 293)
---   LEFT  4v4: (-49, -487, 252)   RIGHT 4v4: (-48, -487, 292)
+local TeleportService = game:GetService("TeleportService")
+
 local PAD_TABLE = {
 	Left = {
 		["1v1"] = Vector3.new(28, -487, 254),
@@ -1275,396 +1272,333 @@ local PAD_TABLE = {
 		["4v4"] = Vector3.new(-48, -487, 292),
 	},
 }
-local PAD_HEIGHT = -485.5   -- teleport lands slightly above pad level (-487)
 
-local queueOn = false
-local queueMode = "TP"           -- "TP" or "Walk" (mutually exclusive toggles)
-local queueSide = "Left"         -- latest choice wins
-local leftMode = "1v1"
-local rightMode = "1v1"
-local queueTeleporting = false
-local queueWalking = false
-local queueWaiting = false
-local queueStatusTxt = "Idle"
-local queuePara = nil
-
-local WALK_TIMEOUT = 120
-
-local queueAutoHop = true
-local queueHopTimeout = 20
-local queueHopping = false
-local hopPara = nil
-
-local HOP_RETRY = 12
+local PAD_HEIGHT     = -485.5
+local ARRIVE_STUDS   = 6
+local ARRIVE_YDIF    = 12
 local HOP_NEAR_STUDS = 10
+local WALK_TIMEOUT   = 12
+local MODE_LIST      = { "1v1", "2v2", "3v3", "4v4" }
 
-local function setQueueStatus(t)
-	if queueStatusTxt == t then return end
-	queueStatusTxt = t
-	if queuePara and queuePara.SetDesc then
-		pcall(function() queuePara:SetDesc(t) end)
+local queueOn          = false
+local queueMode        = "TP"
+local sideMode         = { Left = nil, Right = nil }
+local preferredSide    = "Left"
+local hopEnabled       = true
+local hopWait          = 25
+local queueTeleporting = false
+local queueWalking     = false
+local queueWaiting     = false
+local queueHopping     = false
+local queueWalkGen     = 0
+local hopArmedAt       = nil
+
+local statusPara, hopPara
+local elQueueToggle, elTPMode, elWalkMode
+local elLeftMode, elRightMode, elHopToggle, elHopSlider
+local syncingUI = false
+
+local MATCH_ATTRS = { "Match", "InMatch", "IsInMatch", "MatchId", "InGame", "Game" }
+
+local function attrSet(v)
+	return v ~= nil and v ~= false and v ~= "" and v ~= 0
+end
+
+local function matchLive()
+	for _, a in ipairs(MATCH_ATTRS) do
+		if attrSet(plr:GetAttribute(a)) then return true end
+	end
+	local c = plr.Character
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	if not h or h.Health <= 0 then return true end
+	return false
+end
+
+local function rootPart()
+	local c = plr.Character
+	return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local function flatDist(a, b)
+	return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude
+end
+
+-- game speed, read-only (never written back)
+local function gameSpeed()
+	local h = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+	if h then return math.floor(h.WalkSpeed * 10 + 0.5) / 10 end
+	return 0
+end
+
+local function chosenPad()
+	local side = preferredSide
+	local mode = sideMode[side]
+	if not mode then
+		if sideMode.Left and not sideMode.Right then
+			side, mode = "Left", sideMode.Left
+		elseif sideMode.Right and not sideMode.Left then
+			side, mode = "Right", sideMode.Right
+		end
+	end
+	if not mode then return nil end
+	local v = PAD_TABLE[side] and PAD_TABLE[side][mode]
+	if not v then return nil end
+	return v, side, mode
+end
+
+local function setStatus(t)
+	if statusPara and statusPara.SetDesc then
+		pcall(function() statusPara:SetDesc(t) end)
 	end
 end
 
 local function setHopText(t)
 	if hopPara and hopPara.SetDesc then
-		pcall(function() hopPara:SetDesc(t or "—") end)
+		pcall(function() hopPara:SetDesc(t) end)
 	end
 end
 
-local function currentMode()
-	return (queueSide == "Left") and leftMode or rightMode
+local function doTeleport(pad)
+	local rp = rootPart()
+	if not rp then return false end
+	rp.CFrame = CFrame.new(Vector3.new(pad.X, PAD_HEIGHT, pad.Z))
+	pcall(function() rp.AssemblyLinearVelocity = Vector3.zero end)
+	pcall(function() rp.AssemblyAngularVelocity = Vector3.zero end)
+	return true
 end
 
-local function targetPadPos()
-	local m = currentMode()
-	return PAD_TABLE[queueSide] and PAD_TABLE[queueSide][m] or nil
-end
+-- ===== WALK MODE (noclip, game speed, no jitter) =====
+local function doWalk(pad, gen)
+	local c = plr.Character
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	local rp = c and c:FindFirstChild("HumanoidRootPart")
+	if not (c and h and rp and h.Health > 0) then return end
 
-local function flatDist(pos, target)
-	return Vector2.new(pos.X - target.X, pos.Z - target.Z).Magnitude
-end
-
-local function myPos()
-	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
-	return hrp and hrp.Position or nil
-end
-
-local function onTargetPad()
-	local pos, target = myPos(), targetPadPos()
-	if not (pos and target) then return false end
-	return flatDist(pos, target) <= 6 and math.abs(pos.Y - target.Y) <= 12
-end
-
-local function nearTargetPad()
-	local pos, target = myPos(), targetPadPos()
-	if not (pos and target) then return math.huge end
-	return flatDist(pos, target)
-end
-
-local function cancelWalk()
-	queueWalking = false
-end
-
--- Walk Mode noclip state (phases through walls while walking)
-local walkNoclipSaved = {}
-
-local function doTeleport(target)
-	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
-	if not hrp then return false end
-
-	local spot = Vector3.new(target.X, PAD_HEIGHT, target.Z)
-	pcall(function() hrp.CFrame = CFrame.new(spot) end)
-
-	for _ = 1, 5 do
-		task.wait(0.15)
-		if matchLive() then return true end
-		local p = myPos()
-		if not p then return false end
-		if flatDist(p, target) <= 6 then return true end
-		pcall(function()
-			local h = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
-			if h then h.CFrame = CFrame.new(spot) end
-		end)
-	end
-	return false
-end
-
--- Walk Mode: walk straight to the pad THROUGH WALLS (noclip), game default speed
-local function doWalk(target)
-	local started = os.clock()
-	local char = plr.Character
-	if not char then return false end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return false end
-
-	-- disable collisions so the walk goes straight through walls
-	walkNoclipSaved = {}
-	for _, p in ipairs(char:GetDescendants()) do
+	local saved = {}
+	for _, p in ipairs(c:GetDescendants()) do
 		if p:IsA("BasePart") then
-			walkNoclipSaved[p] = p.CanCollide
+			saved[p] = p.CanCollide
 			p.CanCollide = false
 		end
 	end
 
-	while ALIVE and queueWalking and queueOn and not matchLive() do
-		if os.clock() - started > WALK_TIMEOUT then break end
-
-		local c = plr.Character
-		local hum = c and c:FindFirstChildOfClass("Humanoid")
-		hrp = c and c:FindFirstChild("HumanoidRootPart")
-		if not (c and hum and hrp and hum.Health > 0) then break end
-
-		local pos = hrp.Position
-		if flatDist(pos, target) <= 6 and math.abs(pos.Y - target.Y) <= 12 then
-			break
-		end
-
-		-- never touch WalkSpeed — game default speed
-		hum:MoveTo(Vector3.new(target.X, pos.Y, target.Z))
-		task.wait(0.2)
+	local disabledStates = {
+		Enum.HumanoidStateType.FallingDown,
+		Enum.HumanoidStateType.Ragdoll,
+		Enum.HumanoidStateType.PlatformStanding,
+	}
+	local prevStates = {}
+	for _, st in ipairs(disabledStates) do
+		pcall(function()
+			prevStates[st] = h:GetStateEnabled(st)
+			h:SetStateEnabled(st, false)
+		end)
 	end
 
-	-- restore collisions no matter how we exited
-	local c = plr.Character
-	if c then
-		for _, p in ipairs(c:GetDescendants()) do
-			if p:IsA("BasePart") then
-				local v = walkNoclipSaved[p]
-				p.CanCollide = (v == nil) and true or v
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { c }
+	params.IgnoreWater = true
+
+	local function floorY(pos)
+		local res = Workspace:Raycast(pos + Vector3.new(0, 4, 0), Vector3.new(0, -80, 0), params)
+		if res then return res.Position.Y end
+		return nil
+	end
+
+	local hipOffset = rp.Position.Y - (floorY(rp.Position) or (rp.Position.Y - 2.5))
+	if hipOffset < 0.5 or hipOffset > 12 then hipOffset = 2.5 end
+
+	local targetFlat = Vector2.new(pad.X, pad.Z)
+	local lastMove = 0
+	local t0 = os.clock()
+
+	while ALIVE and queueOn and queueMode == "Walk" and gen == queueWalkGen do
+		local cc = plr.Character
+		local hh = cc and cc:FindFirstChildOfClass("Humanoid")
+		local rr = cc and cc:FindFirstChild("HumanoidRootPart")
+		if not (hh and rr and hh.Health > 0) then break end
+
+		for _, p in ipairs(cc:GetDescendants()) do
+			if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
+		end
+
+		local cur = rr.Position
+		if (Vector2.new(cur.X, cur.Z) - targetFlat).Magnitude <= ARRIVE_STUDS * 0.6 then break end
+
+		-- vertical lock: follow the floor under us, never sink or float
+		local fy = floorY(cur)
+		if fy then
+			local wantY = fy + hipOffset
+			if math.abs(cur.Y - wantY) > 0.1 then
+				local look = rr.CFrame.LookVector
+				rr.CFrame = CFrame.new(Vector3.new(cur.X, wantY, cur.Z), Vector3.new(cur.X, wantY, cur.Z) + look)
 			end
 		end
-	end
-	walkNoclipSaved = {}
 
-	return onTargetPad()
-end
-
-local function queueStep()
-	if not queueOn then return end
-	if matchLive() then
-		queueWaiting = false
-		setQueueStatus("In match — standing by")
-		return
-	end
-	if queueTeleporting then return end
-
-	local char = plr.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not (hum and hrp and hum.Health > 0) then return end
-
-	local target = targetPadPos()
-	if not target then
-		setQueueStatus("No pad for " .. queueSide .. " " .. currentMode())
-		return
-	end
-
-	local mode = currentMode()
-	if onTargetPad() then
-		queueWaiting = true
-		setQueueStatus("On " .. queueSide .. " pad — waiting for match (" .. mode .. ")")
-		return
-	end
-
-	queueWaiting = false
-
-	if queueMode == "TP" then
-		setQueueStatus("Teleporting to " .. queueSide .. " pad (" .. mode .. ")")
-		queueTeleporting = true
-		local ok = doTeleport(target)
-		queueTeleporting = false
-
-		if not queueOn then
-			setQueueStatus("Stopped")
-		elseif ok then
-			queueWaiting = true
-			setQueueStatus("On " .. queueSide .. " pad — waiting for match (" .. mode .. ")")
-		else
-			setQueueStatus("Retrying…")
+		local now = os.clock()
+		if now - lastMove >= 0.2 then
+			lastMove = now
+			pcall(function() hh:MoveTo(Vector3.new(pad.X, cur.Y, pad.Z)) end)
+			if hh:GetState() ~= Enum.HumanoidStateType.Running then
+				pcall(function() hh:ChangeState(Enum.HumanoidStateType.Running) end)
+			end
 		end
-	else -- Walk mode
-		setQueueStatus("Walking to " .. queueSide .. " pad (" .. mode .. ")")
-		queueWalking = true
-		local ok = doWalk(target)
-		queueWalking = false
 
-		if not queueOn then
-			setQueueStatus("Stopped")
-		elseif ok then
-			queueWaiting = true
-			setQueueStatus("On " .. queueSide .. " pad — waiting for match (" .. mode .. ")")
-		else
-			setQueueStatus("Walk failed — retrying…")
-		end
+		if now - t0 > WALK_TIMEOUT then break end
+		task.wait()
 	end
-end
 
--- main queue loop: 1 Hz
-task.spawn(function()
-	while ALIVE do
-		task.wait(1)
-		pcall(queueStep)
+	for p, v in pairs(saved) do
+		if p and p.Parent then pcall(function() p.CanCollide = v end) end
 	end
-end)
-
-local function hopForQueue()
-	if queueHopping then return end
-	queueHopping = true
-	setQueueStatus("No match — hopping")
-	task.spawn(function()
-		pcall(function() serverHopMostPlayers() end)
-		task.wait(HOP_RETRY)
-		queueHopping = false
+	for st, was in pairs(prevStates) do
+		pcall(function() h:SetStateEnabled(st, was) end)
+	end
+	pcall(function()
+		local hh = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+		if hh and hh.Health > 0 then hh:ChangeState(Enum.HumanoidStateType.Running) end
 	end)
 end
 
--- Hop timer: counts ONLY while Auto Queue is ON, hop enabled, not in a
--- match, not walking/teleporting, and within 10 studs of the chosen pad.
-task.spawn(function()
-	local since = nil
-	while ALIVE do
-		task.wait(1)
-		if not queueOn or not queueAutoHop or matchLive() or queueTeleporting or queueWalking or queueHopping then
-			since = nil
-			setHopText(nil)
-		else
-			local dist = nearTargetPad()
-			if dist > HOP_NEAR_STUDS then
-				since = nil
-				setHopText(string.format("Get within 10 studs of %s %s pad (%.0f studs away) to start timer",
-					queueSide, currentMode(), dist))
-			else
-				since = since or os.clock()
-				local left = queueHopTimeout - (os.clock() - since)
-				if left <= 0 then
-					since = nil
-					setHopText("Hopping…")
-					hopForQueue()
-				else
-					setHopText("Hop in " .. math.ceil(left) .. "s")
-				end
-			end
-		end
-	end
-end)
+local function setQueueMode(m, fromUI)
+	if syncingUI then return end
+	if m ~= "TP" and m ~= "Walk" then return end
+	queueMode = m
+	if m ~= "Walk" then queueWalkGen += 1 end
+	syncingUI = true
+	pcall(function() if elTPMode then elTPMode:Set(m == "TP") end end)
+	pcall(function() if elWalkMode then elWalkMode:Set(m == "Walk") end end)
+	syncingUI = false
+end
 
--- AUTO QUEUE TAB
-reg("queueOn", function(v)
-	queueOn = v
-	queueTeleporting = false
-	queueWalking = false
-	queueWaiting = false
-	if v then
-		task.spawn(queueStep)
-	else
-		cancelWalk()
-		setQueueStatus("Idle")
-		setHopText(nil)
-	end
-end, nil, false)
-
--- TP Mode: turning it ON force-turns Walk Mode OFF
-reg("tpMode", function(v)
-	if v then
-		queueMode = "TP"
-		queueWalking = false
-		CFG.walkMode.value = false
-		if CFG.walkMode.el then
-			pcall(function() CFG.walkMode.el:Set(false) end)
-		end
-		if queueOn then task.spawn(queueStep) end
-	elseif queueMode == "TP" and not (CFG.walkMode and CFG.walkMode.value) then
-		queueMode = nil
-	end
-end, nil, true)
-
--- Walk Mode: turning it ON force-turns TP Mode OFF
-reg("walkMode", function(v)
-	if v then
-		queueMode = "Walk"
-		queueTeleporting = false
-		CFG.tpMode.value = false
-		if CFG.tpMode.el then
-			pcall(function() CFG.tpMode.el:Set(false) end)
-		end
-		if queueOn then task.spawn(queueStep) end
-	elseif queueMode == "Walk" and not (CFG.tpMode and CFG.tpMode.value) then
-		queueMode = nil
-	end
-end, nil, false)
-
-reg("leftMode", function(v)
-	leftMode = v
-	if queueOn then
-		queueSide = "Left"   -- latest choice wins (only when queue is ON)
-		queueWaiting = false
-		cancelWalk()
-		task.spawn(queueStep)
-	end
-end, nil, "1v1")
-
-reg("rightMode", function(v)
-	rightMode = v
-	if queueOn then
-		queueSide = "Right"  -- latest choice wins (only when queue is ON)
-		queueWaiting = false
-		cancelWalk()
-		task.spawn(queueStep)
-	end
-end, nil, "1v1")
-
-reg("queueAutoHop", function(v)
-	queueAutoHop = v
-	if not v then setHopText(nil) end
-end, nil, true)
-
-reg("queueHopTimeout", function(v) queueHopTimeout = math.clamp(tonumber(v) or 20, 1, 100) end, nil, 20)
-
+-- ===== UI =====
 local queueTab = Window:Tab({ Title = "Auto Queue", Icon = "users" })
 
-queueTab:Section({ Title = "Auto Queue" })
+queueTab:Section({ Title = "Queue" })
 
-local elQueueOn = queueTab:Toggle({
+reg("queueOn", function(v)
+	queueOn = v
+	if not v then
+		queueTeleporting = false
+		queueWalking = false
+		queueWaiting = false
+		queueHopping = false
+		hopArmedAt = nil
+		queueWalkGen += 1
+		setHopText("—")
+	end
+end, nil, false)
+
+elQueueToggle = queueTab:Toggle({
 	Title = "Enable Auto Queue",
 	Value = false,
 	Callback = function(v) setCfg("queueOn", v) end,
 })
-CFG.queueOn.el = elQueueOn
+CFG.queueOn.el = elQueueToggle
 
-queueTab:Section({ Title = "Travel Mode" })
+queueTab:Section({ Title = "Movement" })
 
-local elTpMode = queueTab:Toggle({
-	Title = "TP Mode",
+reg("queueMode", function(v)
+	if v == "TP" or v == "Walk" then
+		setQueueMode(v, false)
+	end
+end, nil, "TP")
+
+elTPMode = queueTab:Toggle({
+	Title = "TP Mode (Instant)",
 	Value = true,
-	Callback = function(v) setCfg("tpMode", v) end,
+	Callback = function(v)
+		if v then
+			setCfg("queueMode", "TP")
+		elseif queueMode == "TP" then
+			pcall(function() elTPMode:Set(true) end)
+		end
+	end,
 })
-CFG.tpMode.el = elTpMode
+CFG.queueMode.el = elTPMode
 
-local elWalkMode = queueTab:Toggle({
-	Title = "Walk Mode",
+elWalkMode = queueTab:Toggle({
+	Title = "Walk Mode (Noclip)",
 	Value = false,
-	Callback = function(v) setCfg("walkMode", v) end,
+	Callback = function(v)
+		if v then
+			setCfg("queueMode", "Walk")
+		elseif queueMode == "Walk" then
+			pcall(function() elWalkMode:Set(true) end)
+		end
+	end,
 })
-CFG.walkMode.el = elWalkMode
+CFG.queueMode.elWalk = elWalkMode
+
+queueTab:Paragraph({
+	Title = "Movement note",
+	Desc = "TP Mode teleports instantly. Walk Mode walks through walls at the game's own speed (WalkSpeed is never modified). Only one can be active.",
+})
 
 queueTab:Section({ Title = "Ring Selection" })
 
-local elLeftMode = queueTab:Dropdown({
+reg("queueSideL", function(v)
+	if v and table.find(MODE_LIST, v) then
+		sideMode.Left = v
+		preferredSide = "Left"
+	end
+end, nil, nil)
+
+reg("queueSideR", function(v)
+	if v and table.find(MODE_LIST, v) then
+		sideMode.Right = v
+		preferredSide = "Right"
+	end
+end, nil, nil)
+
+elLeftMode = queueTab:Dropdown({
 	Title = "Left Side Ring Mode",
 	Value = "1v1",
-	Values = { "1v1", "2v2", "3v3", "4v4" },
-	Callback = function(v) setCfg("leftMode", v) end,
+	Values = MODE_LIST,
+	Callback = function(v) setCfg("queueSideL", v) end,
 })
-CFG.leftMode.el = elLeftMode
+CFG.queueSideL.el = elLeftMode
 
-local elRightMode = queueTab:Dropdown({
+elRightMode = queueTab:Dropdown({
 	Title = "Right Side Ring Mode",
 	Value = "1v1",
-	Values = { "1v1", "2v2", "3v3", "4v4" },
-	Callback = function(v) setCfg("rightMode", v) end,
+	Values = MODE_LIST,
+	Callback = function(v) setCfg("queueSideR", v) end,
 })
-CFG.rightMode.el = elRightMode
+CFG.queueSideR.el = elRightMode
+
+queueTab:Paragraph({
+	Title = "Ring note",
+	Desc = "Last dropdown you change is the one used. Pads are fixed coordinates, so a map update needs new values here.",
+})
 
 queueTab:Section({ Title = "Server Hop" })
 
-local elQueueHop = queueTab:Toggle({
+reg("queueHop", function(v) hopEnabled = v end, nil, true)
+reg("queueHopWait", function(v)
+	hopWait = math.clamp(tonumber(v) or 25, 5, 300)
+end, nil, 25)
+
+elHopToggle = queueTab:Toggle({
 	Title = "Hop If Match Never Starts",
 	Value = true,
-	Callback = function(v) setCfg("queueAutoHop", v) end,
+	Callback = function(v) setCfg("queueHop", v) end,
 })
-CFG.queueAutoHop.el = elQueueHop
+CFG.queueHop.el = elHopToggle
 
-local elQueueHopTime = queueTab:Slider({
-	Title = "Hop After (seconds)",
-	Value = { Min = 1, Max = 100, Default = 20, Increment = 1 },
-	Callback = function(v) setCfg("queueHopTimeout", math.clamp(tonumber(v) or 20, 1, 100)) end,
+elHopSlider = queueTab:Slider({
+	Title = "Hop Delay (seconds)",
+	Value = { Min = 5, Max = 120, Default = 25 },
+	Callback = function(v) setCfg("queueHopWait", v) end,
 })
-CFG.queueHopTimeout.el = elQueueHopTime
+CFG.queueHopWait.el = elHopSlider
 
-queuePara = queueTab:Paragraph({
-	Title = "Status",
-	Desc = "Idle",
+queueTab:Section({ Title = "Status" })
+
+statusPara = queueTab:Paragraph({
+	Title = "Queue status",
+	Desc = "Auto Queue off",
 })
 
 hopPara = queueTab:Paragraph({
@@ -1672,15 +1606,112 @@ hopPara = queueTab:Paragraph({
 	Desc = "—",
 })
 
-queueTab:Paragraph({
-	Title = "How it works",
-	Desc = "Enable Auto Queue, pick TP Mode or Walk Mode (turning one on turns the other off — TP is default), then pick a side mode; the latest pick decides the side. TP teleports instantly to the hardcoded pad; Walk walks straight to it at the game's default speed, phasing through walls (noclip during the walk). Hop countdown starts within 10 studs of the chosen pad and pauses during matches.",
-})
+-- ===== MAIN LOOP (1 Hz, only acts when queue is ON) =====
+task.spawn(function()
+	while ALIVE do
+		task.wait(1)
+		if not queueOn then
+			setStatus("Auto Queue off")
+			setHopText("—")
+			hopArmedAt = nil
+			continue
+		end
 
-queueTab:Paragraph({
-	Title = "Note",
-	Desc = "If the map gets updated and pads move, the coordinates in PAD_TABLE at the top of the script need updating. Walk Mode uses the game's default walk speed — no speed changes.",
-})
+		local pad, side, mode = chosenPad()
+		if not pad then
+			setStatus("Pick a ring mode first")
+			setHopText("—")
+			continue
+		end
+
+		local rp = rootPart()
+		local h = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+		if not (rp and h and h.Health > 0) then
+			setStatus("No character")
+			continue
+		end
+
+		if matchLive() then
+			queueWaiting = false
+			hopArmedAt = nil
+			setStatus("In match — idle (" .. side .. " " .. mode .. ")")
+			setHopText("—")
+			continue
+		end
+
+		local dist = flatDist(rp.Position, pad)
+
+		if queueWalking or queueTeleporting then
+			continue
+		end
+
+		if dist <= ARRIVE_STUDS then
+			queueWaiting = true
+			setStatus("On " .. side .. " " .. mode .. " pad — queueing  |  speed " .. gameSpeed())
+
+			if hopEnabled and dist <= HOP_NEAR_STUDS and not queueHopping then
+				if not hopArmedAt then hopArmedAt = os.clock() end
+				local left = math.ceil(hopWait - (os.clock() - hopArmedAt))
+				if left <= 0 then
+					queueHopping = true
+					hopArmedAt = nil
+					setHopText("Hopping…")
+					setStatus("Hopping server…")
+					pcall(function() TeleportService:Teleport(game.PlaceId, plr) end)
+					task.wait(4)
+					queueHopping = false
+				else
+					setHopText("Hop in " .. left .. "s")
+				end
+			else
+				hopArmedAt = nil
+				setHopText(hopEnabled and ("— (get within " .. HOP_NEAR_STUDS .. " studs)") or "—")
+			end
+			continue
+		end
+
+		queueWaiting = false
+		hopArmedAt = nil
+		setHopText("—")
+
+		if queueMode == "TP" then
+			queueTeleporting = true
+			setStatus("Teleporting to " .. side .. " " .. mode)
+			task.spawn(function()
+				for _ = 1, 5 do
+					if not (ALIVE and queueOn) then break end
+					doTeleport(pad)
+					task.wait(0.15)
+					local r2 = rootPart()
+					if r2
+						and flatDist(r2.Position, pad) <= ARRIVE_STUDS
+						and math.abs(r2.Position.Y - PAD_HEIGHT) <= ARRIVE_YDIF then
+						break
+					end
+				end
+				queueTeleporting = false
+			end)
+		else
+			queueWalking = true
+			queueWalkGen += 1
+			local gen = queueWalkGen
+			setStatus("Walking to " .. side .. " " .. mode .. "  |  speed " .. gameSpeed())
+			task.spawn(function()
+				doWalk(pad, gen)
+				if gen == queueWalkGen then
+					queueWalking = false
+				end
+			end)
+		end
+	end
+end)
+
+track(plr.CharacterAdded:Connect(function()
+	queueTeleporting = false
+	queueWalking = false
+	queueWaiting = false
+	queueWalkGen += 1
+end))
 
 -- ===================== OTHER TABS =====================
 local mainTab = Window:Tab({ Title = "Kill All", Icon = "skull" })
@@ -2774,7 +2805,7 @@ end)
 task.spawn(function()
 	while ALIVE do
 		task.wait(0.1)
-		if speedOn then
+		if speedOn and not (queueOn and queueMode == "Walk") then
 			local h = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
 			if h and h.WalkSpeed ~= walkSpeed then h.WalkSpeed = walkSpeed end
 		end
