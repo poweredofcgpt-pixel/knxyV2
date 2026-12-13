@@ -10,6 +10,8 @@ task.spawn(function()
 	local hrp = char:WaitForChild("HumanoidRootPart", 5)
 	if not (hum and hum.Health > 0) then return end
 
+	task.wait(4) -- <<< delay before reset
+
 	-- method 1: respawn/reset remotes — try each, verify it worked
 	local candidates = {}
 	for _, d in ipairs(RS:GetDescendants()) do
@@ -1327,7 +1329,7 @@ local PAD_HEIGHT     = -485.5
 local ARRIVE_STUDS   = 6
 local ARRIVE_YDIF    = 12
 local HOP_NEAR_STUDS = 10
-local WALK_TIMEOUT   = 12
+local WALK_TIMEOUT   = 120
 local MODE_LIST      = { "1v1", "2v2", "3v3", "4v4" }
 
 local queueOn          = false
@@ -1417,7 +1419,7 @@ local function doTeleport(pad)
 	return true
 end
 
--- ===== WALK MODE (noclip, game speed, no jitter) =====
+-- ===== WALK MODE (noclip, game speed, keeps going until pad reached) =====
 local function doWalk(pad, gen)
 	local c = plr.Character
 	local h = c and c:FindFirstChildOfClass("Humanoid")
@@ -1474,24 +1476,27 @@ local function doWalk(pad, gen)
 		end
 
 		local cur = rr.Position
-		if (Vector2.new(cur.X, cur.Z) - targetFlat).Magnitude <= ARRIVE_STUDS * 0.6 then break end
+		-- reached: same threshold the main loop uses
+		if (Vector2.new(cur.X, cur.Z) - targetFlat).Magnitude <= ARRIVE_STUDS then break end
 
-		-- vertical lock: follow the floor under us, never sink or float
-		local fy = floorY(cur)
-		if fy then
-			local wantY = fy + hipOffset
-			if math.abs(cur.Y - wantY) > 0.1 then
-				local look = rr.CFrame.LookVector
-				rr.CFrame = CFrame.new(Vector3.new(cur.X, wantY, cur.Z), Vector3.new(cur.X, wantY, cur.Z) + look)
-			end
-		end
-
+		-- re-issue MoveTo often so the humanoid never idles
 		local now = os.clock()
-		if now - lastMove >= 0.2 then
+		if now - lastMove >= 0.05 then
 			lastMove = now
 			pcall(function() hh:MoveTo(Vector3.new(pad.X, cur.Y, pad.Z)) end)
 			if hh:GetState() ~= Enum.HumanoidStateType.Running then
 				pcall(function() hh:ChangeState(Enum.HumanoidStateType.Running) end)
+			end
+		end
+
+		-- vertical correction only when drift > 1 stud (doesn't cancel MoveTo every frame)
+		local fy = floorY(cur)
+		if fy then
+			local wantY = fy + hipOffset
+			if math.abs(cur.Y - wantY) > 1 then
+				local look = rr.CFrame.LookVector
+				rr.CFrame = CFrame.new(Vector3.new(cur.X, wantY, cur.Z), Vector3.new(cur.X, wantY, cur.Z) + look)
+				lastMove = 0 -- re-issue MoveTo after the CFrame nudge
 			end
 		end
 
