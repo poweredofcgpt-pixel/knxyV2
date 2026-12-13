@@ -10,7 +10,7 @@ task.spawn(function()
 	local hrp = char:WaitForChild("HumanoidRootPart", 5)
 	if not (hum and hum.Health > 0) then return end
 
-	task.wait(4) -- <<< delay before reset
+	task.wait(7) -- <<< delay before reset
 
 	-- method 1: respawn/reset remotes — try each, verify it worked
 	local candidates = {}
