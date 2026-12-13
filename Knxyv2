@@ -10,7 +10,7 @@ task.spawn(function()
 	local hrp = char:WaitForChild("HumanoidRootPart", 5)
 	if not (hum and hum.Health > 0) then return end
 
-	task.wait(4) -- <<< delay before reset
+	task.wait(8) -- <<< delay before reset
 
 	-- method 1: respawn/reset remotes — try each, verify it worked
 	local candidates = {}
@@ -1598,14 +1598,18 @@ reg("queueSideL", function(v)
 		sideMode.Left = v
 		preferredSide = "Left"
 	end
-end, nil, nil)
+end, nil, "1v1")
 
 reg("queueSideR", function(v)
 	if v and table.find(MODE_LIST, v) then
 		sideMode.Right = v
 		preferredSide = "Right"
 	end
-end, nil, nil)
+end, nil, "1v1")
+
+-- initialize internal state to match the dropdown defaults
+setCfg("queueSideL", "1v1")
+setCfg("queueSideR", "1v1")
 
 elLeftMode = queueTab:Dropdown({
 	Title = "Left Side Ring Mode",
@@ -2675,7 +2679,10 @@ local function applyConfig(data)
 			end
 			e.value = v
 			if e.el and key ~= "queueMode" then
-				pcall(function() e.el:Set(v) end)
+				local okSet = pcall(function() e.el:Set(v) end)
+				if not okSet and e.el.Select then
+					pcall(function() e.el:Select(v) end)
+				end
 			end
 			pcall(e.apply, v)
 		end
