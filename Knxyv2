@@ -10,7 +10,7 @@ task.spawn(function()
 	local hrp = char:WaitForChild("HumanoidRootPart", 5)
 	if not (hum and hum.Health > 0) then return end
 
-	task.wait(8) -- <<< delay before reset
+	task.wait(4) -- <<< delay before reset
 
 	-- method 1: respawn/reset remotes — try each, verify it worked
 	local candidates = {}
@@ -1334,7 +1334,7 @@ local MODE_LIST      = { "1v1", "2v2", "3v3", "4v4" }
 
 local queueOn          = false
 local queueMode        = "TP"
-local sideMode         = { Left = nil, Right = nil }
+local sideMode         = { Left = "1v1", Right = "1v1" }
 local preferredSide    = "Left"
 local hopEnabled       = true
 local hopWait          = 25
@@ -1386,9 +1386,9 @@ local function chosenPad()
 	local side = preferredSide
 	local mode = sideMode[side]
 	if not mode then
-		if sideMode.Left and not sideMode.Right then
+		if sideMode.Left then
 			side, mode = "Left", sideMode.Left
-		elseif sideMode.Right and not sideMode.Left then
+		elseif sideMode.Right then
 			side, mode = "Right", sideMode.Right
 		end
 	end
@@ -1593,29 +1593,54 @@ queueTab:Paragraph({
 
 queueTab:Section({ Title = "Ring Selection" })
 
+-- side apply functions never touch preferredSide (order-independent)
 reg("queueSideL", function(v)
 	if v and table.find(MODE_LIST, v) then
 		sideMode.Left = v
-		preferredSide = "Left"
 	end
 end, nil, "1v1")
 
 reg("queueSideR", function(v)
 	if v and table.find(MODE_LIST, v) then
 		sideMode.Right = v
-		preferredSide = "Right"
 	end
 end, nil, "1v1")
 
--- initialize internal state to match the dropdown defaults
+-- preferred side is its OWN config key, so it saves/restores correctly
+reg("queuePreferredSide", function(v)
+	if v == "Left" or v == "Right" then
+		preferredSide = v
+	end
+end, nil, "Left")
+
+-- helper: dropdown values may come back as string OR table (multi-select)
+local function modeFromValue(v)
+	if type(v) == "string" and table.find(MODE_LIST, v) then
+		return v
+	elseif type(v) == "table" then
+		for _, x in ipairs(v) do
+			if type(x) == "string" and table.find(MODE_LIST, x) then return x end
+		end
+	end
+	return nil
+end
+
+-- initialize internal state to match dropdown defaults
 setCfg("queueSideL", "1v1")
 setCfg("queueSideR", "1v1")
+setCfg("queuePreferredSide", "Left")
 
 elLeftMode = queueTab:Dropdown({
 	Title = "Left Side Ring Mode",
 	Value = "1v1",
 	Values = MODE_LIST,
-	Callback = function(v) setCfg("queueSideL", v) end,
+	Callback = function(v)
+		local m = modeFromValue(v)
+		if m then
+			setCfg("queueSideL", m)
+			setCfg("queuePreferredSide", "Left")
+		end
+	end,
 })
 CFG.queueSideL.el = elLeftMode
 
@@ -1623,13 +1648,19 @@ elRightMode = queueTab:Dropdown({
 	Title = "Right Side Ring Mode",
 	Value = "1v1",
 	Values = MODE_LIST,
-	Callback = function(v) setCfg("queueSideR", v) end,
+	Callback = function(v)
+		local m = modeFromValue(v)
+		if m then
+			setCfg("queueSideR", m)
+			setCfg("queuePreferredSide", "Right")
+		end
+	end,
 })
 CFG.queueSideR.el = elRightMode
 
 queueTab:Paragraph({
 	Title = "Ring note",
-	Desc = "Last dropdown you change is the one used. Pads are fixed coordinates, so a map update needs new values here.",
+	Desc = "The last dropdown you changed decides which side is used. This choice is saved in configs.",
 })
 
 queueTab:Section({ Title = "Server Hop" })
@@ -2390,7 +2421,9 @@ local elBoosterCode = miscTab:Dropdown({
 	Values = { "2x", "5x", "10x", "50x" },
 	Callback = function(v)
 		local map = { ["2x"] = "B2X", ["5x"] = "B5X", ["10x"] = "B10X", ["50x"] = "B50X" }
-		setCfg("boosterCode", map[v] or "B2X")
+		local code = v
+		if type(code) == "table" then code = code[1] end
+		setCfg("boosterCode", map[code] or "B2X")
 	end,
 })
 CFG.boosterCode.el = elBoosterCode
@@ -2670,9 +2703,10 @@ end
 
 local function applyConfig(data)
 	if type(data) ~= "table" then return false, "bad config" end
+	-- pass 1: everything except queuePreferredSide (order-independent)
 	for key, value in pairs(data) do
 		local e = CFG[key]
-		if e then
+		if e and key ~= "queuePreferredSide" then
 			local v = value
 			if type(value) == "table" and (type(e.value) == "Color3" or key:find("olor")) then
 				v = Color3.fromRGB(value[1] or 255, value[2] or 255, value[3] or 255)
@@ -2686,6 +2720,13 @@ local function applyConfig(data)
 			end
 			pcall(e.apply, v)
 		end
+	end
+	-- pass 2: preferred side LAST so it wins no matter what
+	local e = CFG["queuePreferredSide"]
+	local v = data["queuePreferredSide"]
+	if e and (v == "Left" or v == "Right") then
+		e.value = v
+		pcall(e.apply, v)
 	end
 	return true
 end
