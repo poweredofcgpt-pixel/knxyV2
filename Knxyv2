@@ -63,6 +63,16 @@ end
 
 getgenv().mvsd_loaded = true
 
+-- one-time auto reset on execute (no UI)
+task.spawn(function()
+	task.wait(0.5)
+	local char = plr and plr.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health > 0 then
+		hum.Health = 0
+	end
+end)
+
 local HttpService = game:GetService("HttpService")
 local RS = game:GetService("ReplicatedStorage")
 local CS = game:GetService("CollectionService")
